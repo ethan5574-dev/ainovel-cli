@@ -296,3 +296,22 @@ label textarea { min-height: 80px; resize: vertical; }
   .form-row, .format-picker { grid-template-columns: 1fr; }
   .cocreate-callout { grid-template-columns: 28px 1fr; }.cocreate-callout em { grid-column: 2; }
 }
+/* Writing configuration and semantic Markdown shared by live output and manuscript. */
+.writing-controls { padding: 20px; margin: 20px 0; border: 1px solid var(--border, #ddd); border-radius: 16px; text-align: left; }
+.writing-controls details { margin: 12px 0; }
+.writing-controls summary { cursor: pointer; font-weight: 600; margin-bottom: 12px; }
+.role-setting { border-bottom: 1px solid var(--border, #ddd); padding: 12px 0; }
+.role-setting > b { display: block; margin-bottom: 8px; text-transform: capitalize; }
+.markdown { overflow-wrap: anywhere; white-space: normal; }
+.markdown > :first-child { margin-top: 0; }
+.markdown p { white-space: pre-wrap; }
+.markdown pre { white-space: pre; overflow-x: auto; padding: 16px; border-radius: 8px; background: #f0efe9; }
+.markdown :not(pre) > code { background: #f0efe9; padding: 2px 5px; border-radius: 4px; }
+.markdown blockquote { border-left: 3px solid #b7aa91; padding-left: 16px; margin-left: 0; }
+.markdown table { border-collapse: collapse; display: block; overflow-x: auto; }
+.markdown th, .markdown td { padding: 8px 12px; border: 1px solid #ddd; }
+.markdown img { max-width: 100%; }
+.markdown ul, .markdown ol { padding-left: 24px; }
+.diagnostic-report { max-height: 360px; overflow: auto; white-space: pre-wrap; font-size: 12px; }
+.brief-upload { display: block; margin: 16px 0; font-size: 13px; }
+.brief-upload input { display: block; margin: 8px auto; }

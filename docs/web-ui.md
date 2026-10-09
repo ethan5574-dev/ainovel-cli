@@ -95,3 +95,15 @@ npm run dev
 ```
 
 Open <http://127.0.0.1:5174>. Frontend edits apply immediately; restart the `go run` process after Go changes. To use the TUI with the same config, run `AINOVEL_HOME="$PWD/config" go run ./cmd/ainovel-cli` from the repository root. `AINOVEL_HOME` defaults to `~/.ainovel` when unset. A project-level `./.ainovel/config.json` remains a higher-priority override.
+# Writing preferences and live text
+
+The welcome screen now exposes story language, writing style and chapter advancement before creating a book. Open **Studio settings** (gear icon) for per-role models/reasoning, fallback chains, context window, book budget, notification settings, style sample analysis, diagnostics and edited-chapter synchronization.
+
+- Choose **Tiếng Việt** and click **Apply writing preferences** before starting to explicitly request Vietnamese prose, titles, synopsis and summaries. **Auto** follows the original creative brief, rather than internal tool instructions. This controls generated content; it does not translate the Web UI or previously saved chapters/runtime logs.
+- **Review** permits one new chapter per **Approve next** action. Rewrites and recovery follow the existing engine policy. Advancement changes apply immediately; other preferences require the engine and background jobs to finish pausing.
+- Style analysis reads `.txt`, `.md` and `.markdown` files recursively from the server's `simulate/` directory. This operation can take multiple model calls; leave the page open until completion.
+- A creative brief/outline can be loaded from a local text or Markdown file on the welcome page. It is used as requirements, rather than imported as completed chapters.
+- Live output and saved chapter prose render safe GFM Markdown. Streaming batches updates per animation frame and freezes completed blocks while parsing the trailing blocks; the settled render resolves document-wide references. Raw HTML is not rendered.
+- UTF-8 fragments and escaped emoji surrogate pairs are reassembled before streamed tool content is JSON-encoded, preventing replacement characters caused by chunk boundaries.
+
+Preferences are persisted to the effective configuration file (shown in the provider configuration response). Review/advance state remains attached to the book. Settings endpoints return no stored provider API keys.

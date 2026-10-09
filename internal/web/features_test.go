@@ -60,3 +60,17 @@ func TestSameOrigin(t *testing.T) {
 		t.Fatal("cross-origin browser request should be rejected")
 	}
 }
+
+func TestSettingsRequireRuntime(t *testing.T) {
+	server, err := NewServer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		recorder := httptest.NewRecorder()
+		server.routes().ServeHTTP(recorder, httptest.NewRequest(method, "/api/settings", strings.NewReader(`{}`)))
+		if recorder.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s settings: %d", method, recorder.Code)
+		}
+	}
+}

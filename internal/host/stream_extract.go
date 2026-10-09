@@ -2,6 +2,7 @@ package host
 
 import (
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -54,7 +55,9 @@ type jsonFieldExtractor struct {
 
 	started bool // 是否已 emit 过任何字符（用于 header 与 第一个 key 之间的换行）
 
-	done bool
+	done          bool
+	pendingUTF8   string
+	highSurrogate rune
 }
 
 type pState int
@@ -95,7 +98,19 @@ func (e *jsonFieldExtractor) Feed(chunk string) string {
 			break
 		}
 	}
-	return out.String()
+	// Tool deltas may split a multibyte rune. Do not send invalid UTF-8 to SSE's
+	// JSON encoder: it replaces incomplete bytes with U+FFFD irreversibly.
+	text := e.pendingUTF8 + out.String()
+	end := 0
+	for end < len(text) {
+		if !utf8.FullRuneInString(text[end:]) {
+			break
+		}
+		_, size := utf8.DecodeRuneInString(text[end:])
+		end += size
+	}
+	e.pendingUTF8 = text[end:]
+	return text[:end]
 }
 
 // ── 容器栈 / 缩进 ──
@@ -374,9 +389,22 @@ func (e *jsonFieldExtractor) handleStringByte(c byte, out *strings.Builder, skip
 		e.uHex = append(e.uHex, c)
 		if len(e.uHex) == 4 {
 			if r, ok := parseHex4(e.uHex); ok && !skipping {
-				var buf [4]byte
-				n := utf8.EncodeRune(buf[:], r)
-				out.Write(buf[:n])
+				if r >= 0xd800 && r <= 0xdbff {
+					if e.highSurrogate != 0 {
+						out.WriteRune(utf8.RuneError)
+					}
+					e.highSurrogate = r
+				} else {
+					if e.highSurrogate != 0 {
+						if r >= 0xdc00 && r <= 0xdfff {
+							r = utf16.DecodeRune(e.highSurrogate, r)
+						} else {
+							out.WriteRune(utf8.RuneError)
+						}
+						e.highSurrogate = 0
+					}
+					out.WriteRune(r)
+				}
 			}
 			e.uHex = nil
 		}
@@ -397,6 +425,10 @@ func (e *jsonFieldExtractor) handleStringByte(c byte, out *strings.Builder, skip
 		return
 	}
 	if c == '"' {
+		if e.highSurrogate != 0 && !skipping {
+			out.WriteRune(utf8.RuneError)
+			e.highSurrogate = 0
+		}
 		e.afterValueDone()
 		return
 	}

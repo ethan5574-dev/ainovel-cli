@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import * as api from '../api/client'
+import { MarkdownText } from '../MarkdownText'
+import { WritingControls } from './WritingControls'
 import type {
   BookSnapshot,
   ChapterDetail,
@@ -99,7 +101,7 @@ export function Dashboard() {
         <div className="top-actions">
           <button className="button ghost" onClick={() => setModal('import')}>Import</button>
           <button className="button ghost" onClick={() => setModal('export')} disabled={!snapshot?.CompletedCount}>Export</button>
-          <button className="icon-button" onClick={() => setModal('settings')} aria-label="Model settings">⚙</button>
+          <button className="icon-button" onClick={() => setModal('settings')} aria-label="Studio settings">⚙</button>
         </div>
       </header>
 
@@ -157,6 +159,10 @@ export function Dashboard() {
               <div><dt>Flow</dt><dd>{snapshot?.Flow || '—'}</dd></div>
               <div><dt>Model</dt><dd title={snapshot?.ModelName}>{snapshot?.ModelName || '—'}</dd></div>
               <div><dt>Cost</dt><dd>${(snapshot?.TotalCostUSD || 0).toFixed(3)}</dd></div>
+              <div><dt>Budget</dt><dd>{snapshot?.BudgetLimitUSD ? `$${snapshot.BudgetLimitUSD.toFixed(2)}` : 'Unlimited'}</dd></div>
+              <div><dt>Reasoning</dt><dd>{snapshot?.ThinkingLevel || 'Model default'}</dd></div>
+              <div><dt>Input / output</dt><dd>{compactNumber(snapshot?.TotalInputTokens || 0)} / {compactNumber(snapshot?.TotalOutputTokens || 0)}</dd></div>
+              <div><dt>Cache read</dt><dd>{compactNumber(snapshot?.TotalCacheReadTokens || 0)}</dd></div>
             </dl>
           </section>
 
@@ -213,11 +219,13 @@ function StudioView({ snapshot, stream, prompt, setPrompt, command, setCommand, 
         <div className="start-kicker">YOUR STORY STARTS HERE</div>
         <h1>Turn an idea into a<br /><em>finished novel.</em></h1>
         <p>Describe the story you want, or shape it through a guided conversation with your co-creator.</p>
+        <WritingControls snapshot={snapshot} />
         <form className="idea-box" onSubmit={(event) => { event.preventDefault(); void run(() => api.start(prompt)) }}>
           <textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="A near-future mystery about a memory archivist who discovers one of her own memories has been forged…" required />
           <div><span>{prompt.length} characters</span><button className="button primary" disabled={busy || !prompt.trim()}>Start writing <b>→</b></button></div>
         </form>
         <button className="cocreate-callout" onClick={onColdCoCreate}><span>✦</span><span><b>Not sure where to begin?</b><small>Build the premise together with the AI co-creator.</small></span><em>Open co-create →</em></button>
+        <label className="brief-upload">Load creative brief / outline (.txt, .md, .markdown)<input type="file" accept=".txt,.md,.markdown" onChange={(event) => { const file = event.target.files?.[0]; if (file) void file.text().then(setPrompt) }} /></label>
       </div>
     )
   }
@@ -239,7 +247,7 @@ function StudioView({ snapshot, stream, prompt, setPrompt, command, setCommand, 
 
       <section className="stream-panel">
         <div className="panel-heading"><span><i className={running ? 'pulse' : ''} />LIVE MODEL OUTPUT</span><small>{stream.length ? `${formatNumber(stream.length)} chars` : 'waiting'}</small></div>
-        <div className="stream-copy">{stream || <span className="stream-empty">Model reasoning and prose will appear here while an agent is working.</span>}</div>
+        <div className="stream-copy">{stream ? <MarkdownText text={stream} streaming={running} /> : <span className="stream-empty">Model reasoning and prose will appear here while an agent is working.</span>}</div>
       </section>
 
       <form className="command-box" onSubmit={(event) => {
@@ -273,7 +281,7 @@ function ManuscriptView({ book, chapter, selected, onSelect }: { book: BookSnaps
   return (
     <div className="reader-view">
       <header><span className="eyebrow">MANUSCRIPT · CHAPTER {active}</span><h1>{item?.title || `Chapter ${active}`}</h1><p>{item?.summary || item?.coreEvent}</p></header>
-      <article>{chapter?.content ? chapter.content.split(/\n\s*\n/).map((paragraph, index) => <p key={index}>{paragraph}</p>) : <div className="empty-page compact"><h2>Chapter not written yet</h2><p>The outline is ready, but no draft has been saved.</p></div>}</article>
+      <article>{chapter?.content ? <MarkdownText text={chapter.content} /> : <div className="empty-page compact"><h2>Chapter not written yet</h2><p>The outline is ready, but no draft has been saved.</p></div>}</article>
       <footer>
         <button disabled={active <= 1} onClick={() => onSelect(active - 1)}>← Previous</button>
         <span>{item?.wordCount ? `${formatNumber(item.wordCount)} words` : chapter?.status}</span>
@@ -315,7 +323,8 @@ function SettingsModal({ onClose, onNotice }: { onClose: () => void; onNotice: (
   }
 
   return (
-    <Modal title="Model & provider settings" subtitle="Credentials stay on this machine and are never returned to the browser." onClose={onClose} wide>
+    <Modal title="Studio settings" subtitle="Writing preferences, agent models and provider configuration." onClose={onClose} wide>
+      <WritingControls advanced />
       {!config || !provider ? <p>Loading configuration…</p> : <div className="settings-grid">
         <aside>
           {config.Providers.map((item) => <button key={item.Name} className={selected === item.Name ? 'active' : ''} onClick={() => setSelected(item.Name)}><b>{item.Name}</b><small>{item.Models.length} models · {item.HasAPIKey ? item.APIKeyHint : 'no key'}</small></button>)}
@@ -324,6 +333,7 @@ function SettingsModal({ onClose, onNotice }: { onClose: () => void; onNotice: (
         <div className="settings-form">
           <div className="form-row"><label>Provider name<input value={provider.Name} disabled={config.Providers.some((p) => p.Name === provider.Name)} onChange={(e) => setProvider({ ...provider, Name: e.target.value })} /></label><label>Protocol<select value={provider.Type} onChange={(e) => setProvider({ ...provider, Type: e.target.value })}><option value="">Provider default</option><option value="openai">OpenAI compatible</option><option value="anthropic">Anthropic</option><option value="gemini">Gemini</option></select></label></div>
           <label>Base URL<input value={provider.BaseURL} onChange={(e) => setProvider({ ...provider, BaseURL: e.target.value })} placeholder="Leave blank for the official endpoint" /></label>
+          <label>OpenAI endpoint<select value={provider.API || 'chat'} onChange={(e) => setProvider({ ...provider, API: e.target.value })}><option value="chat">Chat completions</option><option value="responses">Responses API</option></select></label>
           <label>API key<input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={provider.HasAPIKey ? `Keep current ${provider.APIKeyHint}` : 'Enter a key'} /></label>
           <div className="model-editor"><div className="model-heading"><span>Configured models</span><button onClick={() => setModels([...models, { name: '', context_window: 0 }])}>＋ Add model</button></div>{models.map((model, index) => <div className="model-row" key={index}><input value={model.name} onChange={(e) => setModels(models.map((m, i) => i === index ? { ...m, name: e.target.value } : m))} placeholder="Model ID" /><input type="number" value={model.context_window || ''} onChange={(e) => setModels(models.map((m, i) => i === index ? { ...m, context_window: Number(e.target.value) } : m))} placeholder="Context window" /><button onClick={() => setModels(models.filter((_, i) => i !== index))}>×</button></div>)}</div>
           <div className="default-model"><label>Active model<select value={config.DefaultProvider} onChange={(e) => { const first = config.Providers.find((p) => p.Name === e.target.value)?.Models[0]?.name; if (first) void act(() => api.switchModel(e.target.value, first), 'Default provider switched.') }} disabled={saving}>{config.Providers.map((p) => <option key={p.Name}>{p.Name}</option>)}</select></label><label>Model<select value={config.DefaultModel} onChange={(e) => void act(() => api.switchModel(config.DefaultProvider, e.target.value), 'Default model switched.')} disabled={saving}>{config.Providers.find((p) => p.Name === config.DefaultProvider)?.Models.map((m) => <option key={m.name}>{m.name}</option>)}</select></label></div>

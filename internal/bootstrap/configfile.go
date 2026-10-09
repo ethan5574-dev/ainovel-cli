@@ -143,6 +143,9 @@ func mergeConfig(base, overlay Config) Config {
 	if overlay.Style != "" {
 		base.Style = overlay.Style
 	}
+	if overlay.Language != "" {
+		base.Language = overlay.Language
+	}
 	if overlay.ContextWindow > 0 {
 		base.ContextWindow = overlay.ContextWindow
 	}
@@ -174,6 +177,9 @@ func mergeConfig(base, overlay Config) Config {
 			}
 			if len(v.Extra) > 0 {
 				existing.Extra = cloneMap(v.Extra)
+			}
+			if v.StreamIdleTimeout != "" {
+				existing.StreamIdleTimeout = v.StreamIdleTimeout
 			}
 			base.Providers[k] = existing
 		}

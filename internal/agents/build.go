@@ -111,6 +111,12 @@ func BuildWorkers(
 	recordUsage UsageRecorder,
 	onGuardBlock guard.BlockHook,
 ) (*subagent.Runner, *ctxpack.WriterRestorePack, ApplyThinking) {
+	// The brief's language must survive Chinese runtime instructions and reference examples.
+	language := "\n\n" + bootstrap.LanguageInstruction(cfg.Language)
+	bundle.Prompts.ArchitectShort += language
+	bundle.Prompts.ArchitectLong += language
+	bundle.Prompts.Writer += language
+	bundle.Prompts.Editor += language
 	// Shared tools
 	contextTool := tools.NewContextTool(store, bundle.References, cfg.Style, styleStats)
 	readChapter := tools.NewReadChapterTool(store)

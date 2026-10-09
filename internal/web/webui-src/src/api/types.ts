@@ -214,6 +214,18 @@ export interface ModelDraft {
   testModel?: string
 }
 
+export interface WritingSettings {
+  language: string
+  style: string
+  styles?: string[]
+  contextWindow: number
+  reasoningEffort: string
+  roles: Record<string, { provider: string; model: string; reasoning_effort?: string; fallbacks?: { provider: string; model: string }[] }>
+  budget: { book_usd?: number; warn_ratio?: number; hard_stop?: boolean }
+  notify: { enabled?: boolean; command?: string; events?: string[] }
+  disableUpdateCheck: boolean
+}
+
 export interface ChapterListItem {
   chapter: number
   title: string

@@ -210,7 +210,8 @@ type Config struct {
 	Roles map[string]RoleConfig `json:"roles,omitempty"`
 
 	// Writing parameters.
-	Style string `json:"style,omitempty"`
+	Style    string `json:"style,omitempty"`
+	Language string `json:"language,omitempty"`
 
 	// ContextWindow is the legacy global context window, retained as a fallback after
 	// model-specific context_window values. It only affects compaction thresholds.
@@ -250,6 +251,9 @@ func (n NotifyConfig) IsEnabled() bool { return n.Enabled == nil || *n.Enabled }
 
 // ValidateBase validates the base configuration.
 func (c *Config) ValidateBase() error {
+	if err := ValidateLanguage(c.Language); err != nil {
+		return err
+	}
 	if err := validateConfigText("provider", c.Provider); err != nil {
 		return err
 	}

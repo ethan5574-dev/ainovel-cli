@@ -11,6 +11,7 @@ import type {
   SetupCompleteRequest,
   SetupProtocolType,
   UISnapshot,
+  WritingSettings,
 } from './types'
 
 export class ApiError extends Error {}
@@ -99,6 +100,12 @@ export function getChapter(chapter: number): Promise<ChapterDetail> {
 export function getModelConfiguration(): Promise<ModelConfiguration> {
   return request('/api/config')
 }
+
+export function getWritingSettings(): Promise<WritingSettings> { return request('/api/settings') }
+export function saveWritingSettings(settings: WritingSettings): Promise<WritingSettings> { return post('/api/settings', settings) }
+export function simulate(): Promise<{ ok: boolean }> { return post('/api/simulation') }
+export function diagnostics(): Promise<unknown> { return request('/api/diagnostics') }
+export function syncRevisions(): Promise<unknown> { return post('/api/revisions/sync') }
 
 export function configureProvider(draft: ModelDraft): Promise<ModelConfiguration> {
   return post('/api/config/provider', draft)

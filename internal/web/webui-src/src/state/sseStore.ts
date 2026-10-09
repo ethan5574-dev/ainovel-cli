@@ -54,6 +54,8 @@ export function createSSEStore() {
   const importEvent = makeSlice<ImportEvent | null>(null)
 
   let source: EventSource | null = null
+  let pendingStream = ''
+  let streamFrame: number | null = null
   const seenKeys = new Set<string>()
 
   function upsertEvent(list: HostEvent[], ev: HostEvent): HostEvent[] {
@@ -99,17 +101,34 @@ export function createSSEStore() {
     })
     source.addEventListener('delta', (e) => {
       const chunk = JSON.parse((e as MessageEvent).data) as string
-      let next = streamBuffer.get() + chunk
-      if (next.length > MAX_STREAM_CHARS) next = next.slice(next.length - STREAM_TRIM_TO)
-      streamBuffer.set(next)
+      pendingStream += chunk
+      if (streamFrame === null) streamFrame = requestAnimationFrame(() => {
+        let next = streamBuffer.get() + pendingStream
+        pendingStream = ''
+        streamFrame = null
+        if (next.length > MAX_STREAM_CHARS) {
+          let start = next.length - STREAM_TRIM_TO
+          if (next.charCodeAt(start) >= 0xdc00 && next.charCodeAt(start) <= 0xdfff) start++
+          next = next.slice(start)
+        }
+        streamBuffer.set(next)
+      })
     })
-    source.addEventListener('clear', () => streamBuffer.set(''))
+    source.addEventListener('clear', () => {
+      if (streamFrame !== null) cancelAnimationFrame(streamFrame)
+      streamFrame = null
+      pendingStream = ''
+      streamBuffer.set('')
+    })
     source.addEventListener('import', (e) => {
       importEvent.set(JSON.parse((e as MessageEvent).data))
     })
   }
 
   function disconnect() {
+    if (streamFrame !== null) cancelAnimationFrame(streamFrame)
+    streamFrame = null
+    pendingStream = ''
     source?.close()
     source = null
   }
