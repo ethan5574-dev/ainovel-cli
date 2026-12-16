@@ -1,0 +1,60 @@
+---
+# ── Cấu hình quy tắc kiểm tra cơ học (Front Matter) ───────────
+# Các trường dưới đây là tùy chọn, dùng cho các kiểm tra cứng khi commit chương:
+# - chapter_words: Khoảng số chữ mỗi chương. Lệch < 20% cảnh báo; lệch >= 20% lỗi.
+# - forbidden_phrases: Cụm từ cấm tuyệt đối (xuất hiện >= 1 lần sẽ chặn commit).
+# - fatigue_words: Từ ngữ mệt mỏi/sáo rỗng (cảnh báo nếu xuất hiện vượt quá ngưỡng quy định).
+# ───────────────────────────────────────────────────────────
+
+genre: huyenhuyen # Thể loại: huyenhuyen / tienhiep / trinhtham / dothi / khoahoc
+
+# Giới hạn số chữ mỗi chương
+chapter_words: 2500-5000
+
+# Ký tự / Ký hiệu cấm
+forbidden_chars:
+  - "——" # Tránh lạm dụng gạch nối đôi kiểu convert thô
+
+# Cụm từ cấm tuyệt đối (Lọc văn phong AI dịch máy thô)
+forbidden_phrases:
+  - "ở một mức độ nào đó"
+  - "đáng chú ý là"
+  - "hít sâu một hơi khí lạnh"
+  - "nhếch mép cười lạnh"
+  - "trong lòng dâng lên một cỗ"
+
+# Từ ngữ sáo rỗng / Lặp lại quá nhiều trong một chương (ngưỡng tối đa mỗi chương)
+fatigue_words:
+  "không khỏi": 1
+  "bất giác": 1
+  "dường như": 2
+  "phảng phất": 1
+  "chợt nhận ra": 1
+  "thoáng qua một tia": 1
+---
+
+# Quy tắc văn phong (Style)
+
+- **Tránh văn phong báo cáo hoặc thuyết minh triết lý**: Thay vì để người dẫn chuyện giải thích "Mâu thuẫn cốt lõi nằm ở việc...", hãy để sự việc diễn ra qua hành động và lời thoại của nhân vật.
+- **Show, Don't Tell (Miêu tả cảm giác thay vì dán nhãn cảm xúc)**:
+  - Không viết trực tiếp: "Hắn cảm thấy cực kỳ căng thẳng/sợ hãi/tức giận".
+  - Thể hiện qua phản ứng sinh lý và hành động cụ thể: "đốt ngón tay siết chặt trắng bệch", "cổ họng nghẹn ứ", "sống lưng lạnh toát", "hơi thở dồn dập".
+- **Loại bỏ từ đệm sáo rỗng của AI**:
+  - Tránh các cụm từ đệm làm yếu câu văn như: "không khỏi bật cười" -> sửa thành "bật cười"; "bất giác lùi lại" -> "lùi lại".
+- **Hạn chế cấu trúc câu tam đoạn đối xứng gượng gạo**: Tránh chuỗi câu song song kiểu "Hắn không còn do dự, không còn lùi bước, cũng không còn quay đầu". Giữ lại một hành động mạnh mẽ nhất.
+- **Kết chương tự nhiên (No Forced Sublimation)**: Không kết thúc chương bằng những câu đúc kết đạo lý cuộc đời sáo rỗng. Hãy dừng lại ở một hình ảnh cụ thể, một quyết định dứt khoát hoặc một tình huống bỏ lửng (hook).
+
+# Nhân vật (Characters)
+
+- Nhân vật chính: Giữ tính cách nhất quán, hành động có động cơ rõ ràng, không "buff" sức mạnh vô lý hoặc thay đổi tính cách đột ngột.
+- Thoại thuần Việt, tự nhiên: Lời thoại đời thường, có nhịp ngắt nghỉ, phù hợp với thân phận và bối cảnh từng nhân vật; tránh thoại kiểu văn viết trịnh trọng gượng gạo.
+
+# Hướng dẫn sử dụng
+
+Copy file này vào thư mục `.ainovel/rules/` của dự án để áp dụng:
+
+```bash
+mkdir -p .ainovel/rules
+cp rules.vi.md.example .ainovel/rules/quy-tac.md
+```
+Sau đó bạn có thể tự do chỉnh sửa các từ cấm, số chữ và quy tắc văn phong phù hợp với cuốn truyện của mình.

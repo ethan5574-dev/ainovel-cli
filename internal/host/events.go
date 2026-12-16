@@ -54,6 +54,7 @@ type UISnapshot struct {
 	ModelContextWindow   int // 当前默认模型的上下文窗口（随 /model 切换实时解析）
 	ThinkingLevel        string
 	Style                string
+	Language             string
 	RuntimeState         string // idle / running / pausing / paused / completed
 	StatusLabel          string
 	Phase                string

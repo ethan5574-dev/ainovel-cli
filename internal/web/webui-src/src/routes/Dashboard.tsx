@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import * as api from '../api/client'
+import { useI18n } from '../i18n/useI18n'
 import { MarkdownText } from '../MarkdownText'
 import { WritingControls } from './WritingControls'
 import type {
@@ -21,6 +22,7 @@ import {
 type ModalName = 'settings' | 'import' | 'export' | 'cocreate' | null
 
 export function Dashboard() {
+  const { t, lang, setLang } = useI18n()
   const status = useConnectionStatus()
   const snapshot = useSnapshot()
   const events = useEventLog()
@@ -29,7 +31,8 @@ export function Dashboard() {
   const [book, setBook] = useState<BookSnapshot | null>(null)
   const [chapter, setChapter] = useState<ChapterDetail | null>(null)
   const [selectedChapter, setSelectedChapter] = useState(0)
-  const [view, setView] = useState<'studio' | 'manuscript'>('studio')
+  const [chapterLoading, setChapterLoading] = useState(false)
+  const [view, setView] = useState<'studio' | 'outline' | 'manuscript'>('studio')
   const [modal, setModal] = useState<ModalName>(null)
   const [coCreateStage, setCoCreateStage] = useState(false)
   const [prompt, setPrompt] = useState('')
@@ -45,13 +48,31 @@ export function Dashboard() {
 
   useEffect(() => {
     if (!selectedChapter && book?.chapters.length) {
-      setSelectedChapter(book.chapters.find((item) => item.status === 'completed')?.chapter || 1)
+      const initial = book.chapters.find((item) => item.status === 'completed')?.chapter || book.chapters[0]?.chapter || 1
+      setSelectedChapter(initial)
     }
   }, [book, selectedChapter])
 
   useEffect(() => {
     if (!selectedChapter) return
-    api.getChapter(selectedChapter).then(setChapter).catch((err) => setNotice(messageOf(err)))
+    let active = true
+    setChapterLoading(true)
+    api.getChapter(selectedChapter)
+      .then((res) => {
+        if (active) {
+          setChapter(res)
+          setChapterLoading(false)
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setNotice(messageOf(err))
+          setChapterLoading(false)
+        }
+      })
+    return () => {
+      active = false
+    }
   }, [selectedChapter, snapshot?.CompletedCount])
 
   async function run(action: () => Promise<unknown>, success?: string) {
@@ -67,9 +88,9 @@ export function Dashboard() {
     }
   }
 
-  function openChapter(value: number) {
+  function openChapter(value: number, targetView: 'manuscript' | 'outline' = 'manuscript') {
     setSelectedChapter(value)
-    setView('manuscript')
+    setView(targetView)
   }
 
   async function openStageCoCreate() {
@@ -92,48 +113,56 @@ export function Dashboard() {
       <header className="topbar">
         <button className="brand" onClick={() => setView('studio')} aria-label="Open studio">
           <span className="brand-mark">A</span>
-          <span><strong>AINOVEL</strong><small>LOCAL STUDIO</small></span>
+          <span><strong>AINOVEL</strong><small>{t('brandSubtitle')}</small></span>
         </button>
         <div className="topbar-center">
-          <span className={`connection ${status}`}><i />{status === 'open' ? 'Local engine online' : status}</span>
+          <span className={`connection ${status}`}><i />{status === 'open' ? t('connectionOnline') : status}</span>
           {snapshot?.BookTitle && <span className="book-title">{snapshot.BookTitle}</span>}
         </div>
         <div className="top-actions">
-          <button className="button ghost" onClick={() => setModal('import')}>Import</button>
-          <button className="button ghost" onClick={() => setModal('export')} disabled={!snapshot?.CompletedCount}>Export</button>
-          <button className="icon-button" onClick={() => setModal('settings')} aria-label="Studio settings">⚙</button>
+          <button
+            className="button ghost lang-toggle"
+            onClick={() => setLang(lang === 'vi' ? 'en' : 'vi')}
+            title={lang === 'vi' ? 'Switch to English' : 'Chuyển sang Tiếng Việt'}
+          >
+            {lang === 'vi' ? '🇻🇳 VI' : '🇬🇧 EN'}
+          </button>
+          <button className="button ghost" onClick={() => setModal('import')}>{t('btnImport')}</button>
+          <button className="button ghost" onClick={() => setModal('export')} disabled={!snapshot?.CompletedCount}>{t('btnExport')}</button>
+          <button className="icon-button" onClick={() => setModal('settings')} aria-label={t('btnSettings')}>⚙</button>
         </div>
       </header>
 
       <div className="workspace">
         <aside className="left-rail">
           <nav className="main-nav">
-            <button className={view === 'studio' ? 'active' : ''} onClick={() => setView('studio')}><span>✦</span>Studio</button>
-            <button className={view === 'manuscript' ? 'active' : ''} onClick={() => setView('manuscript')}><span>▤</span>Manuscript</button>
+            <button className={view === 'studio' ? 'active' : ''} onClick={() => setView('studio')}><span>✦</span>{t('tabStudio')}</button>
+            <button className={view === 'outline' ? 'active' : ''} onClick={() => setView('outline')}><span>☰</span>{t('tabOutline')}</button>
+            <button className={view === 'manuscript' ? 'active' : ''} onClick={() => setView('manuscript')}><span>▤</span>{t('tabManuscript')}</button>
           </nav>
 
           <section className="progress-card">
-            <div className="eyebrow">BOOK PROGRESS</div>
-            <div className="progress-value"><strong>{progress}%</strong><span>{snapshot?.CompletedCount || 0}/{snapshot?.TotalChapters || 0} chapters</span></div>
+            <div className="eyebrow">{t('bookProgress')}</div>
+            <div className="progress-value"><strong>{progress}%</strong><span>{snapshot?.CompletedCount || 0}/{snapshot?.TotalChapters || 0} {t('chapters')}</span></div>
             <div className="progress-track"><i style={{ width: `${progress}%` }} /></div>
-            <div className="stat-pair"><span>{formatNumber(snapshot?.TotalWordCount || 0)} words</span><span>{snapshot?.Phase || 'not started'}</span></div>
+            <div className="stat-pair"><span>{formatNumber(snapshot?.TotalWordCount || 0)} {t('words')}</span><span>{snapshot?.Phase || t('notStarted')}</span></div>
           </section>
 
-          <div className="rail-heading"><span>OUTLINE</span><button onClick={() => void refreshBook()} aria-label="Refresh outline">↻</button></div>
+          <div className="rail-heading"><span>{t('outlineRailHeading')}</span><button onClick={() => void refreshBook()} aria-label={t('refreshOutline')}>↻</button></div>
           <div className="chapter-list">
             {book?.chapters.length ? book.chapters.map((item) => (
-              <button key={item.chapter} className={selectedChapter === item.chapter ? 'selected' : ''} onClick={() => openChapter(item.chapter)}>
+              <button key={item.chapter} className={selectedChapter === item.chapter ? 'selected' : ''} onClick={() => openChapter(item.chapter, view === 'outline' ? 'outline' : 'manuscript')}>
                 <span className={`chapter-dot ${item.status}`} />
-                <span className="chapter-copy"><b>Chapter {item.chapter}</b><small>{item.title || item.coreEvent || 'Planned chapter'}</small></span>
+                <span className="chapter-copy"><b>{lang === 'vi' ? 'Chương' : 'Chapter'} {item.chapter}</b><small>{item.title || item.coreEvent || t('plannedChapter')}</small></span>
                 {item.wordCount > 0 && <em>{compactNumber(item.wordCount)}</em>}
               </button>
-            )) : <p className="empty-rail">Your outline will appear here once planning begins.</p>}
+            )) : <p className="empty-rail">{t('emptyOutline')}</p>}
           </div>
         </aside>
 
         <main className="main-stage">
           {notice && <div className="notice" role="status"><span>{notice}</span><button onClick={() => setNotice(null)}>×</button></div>}
-          {view === 'studio' ? (
+          {view === 'studio' && (
             <StudioView
               snapshot={snapshot}
               stream={stream}
@@ -146,28 +175,49 @@ export function Dashboard() {
               onColdCoCreate={() => { setCoCreateStage(false); setModal('cocreate') }}
               onStageCoCreate={() => void openStageCoCreate()}
             />
-          ) : (
-            <ManuscriptView book={book} chapter={chapter} selected={selectedChapter} onSelect={openChapter} />
+          )}
+          {view === 'outline' && (
+            <OutlineView
+              book={book}
+              snapshot={snapshot}
+              selected={selectedChapter}
+              onSelect={(ch) => openChapter(ch, 'manuscript')}
+            />
+          )}
+          {view === 'manuscript' && (
+            <ManuscriptView
+              book={book}
+              chapter={chapter}
+              selected={selectedChapter}
+              loading={chapterLoading}
+              onSelect={(ch) => openChapter(ch, 'manuscript')}
+              onChapterUpdated={(updated) => {
+                void refreshBook()
+                api.getChapter(updated.chapter).then(setChapter).catch(() => undefined)
+                setNotice(updated.synced ? t('chapterCommitted') : t('chapterSaved'))
+              }}
+            />
           )}
         </main>
 
         <aside className="right-rail">
           <section className="engine-card">
-            <div className="section-title"><span>ENGINE</span><StatusBadge value={snapshot?.RuntimeState || 'idle'} /></div>
+            <div className="section-title"><span>{t('engineHeading')}</span><StatusBadge value={snapshot?.RuntimeState || 'idle'} /></div>
             <dl>
-              <div><dt>Phase</dt><dd>{snapshot?.Phase || '—'}</dd></div>
-              <div><dt>Flow</dt><dd>{snapshot?.Flow || '—'}</dd></div>
-              <div><dt>Model</dt><dd title={snapshot?.ModelName}>{snapshot?.ModelName || '—'}</dd></div>
-              <div><dt>Cost</dt><dd>${(snapshot?.TotalCostUSD || 0).toFixed(3)}</dd></div>
-              <div><dt>Budget</dt><dd>{snapshot?.BudgetLimitUSD ? `$${snapshot.BudgetLimitUSD.toFixed(2)}` : 'Unlimited'}</dd></div>
-              <div><dt>Reasoning</dt><dd>{snapshot?.ThinkingLevel || 'Model default'}</dd></div>
-              <div><dt>Input / output</dt><dd>{compactNumber(snapshot?.TotalInputTokens || 0)} / {compactNumber(snapshot?.TotalOutputTokens || 0)}</dd></div>
-              <div><dt>Cache read</dt><dd>{compactNumber(snapshot?.TotalCacheReadTokens || 0)}</dd></div>
+              <div><dt>{t('phase')}</dt><dd>{snapshot?.Phase || '—'}</dd></div>
+              <div><dt>{t('flow')}</dt><dd>{snapshot?.Flow || '—'}</dd></div>
+              <div><dt>{t('storyLanguage')}</dt><dd>{snapshot?.Language || 'vi'}</dd></div>
+              <div><dt>{t('model')}</dt><dd title={snapshot?.ModelName}>{snapshot?.ModelName || '—'}</dd></div>
+              <div><dt>{t('cost')}</dt><dd>${(snapshot?.TotalCostUSD || 0).toFixed(3)}</dd></div>
+              <div><dt>{t('budget')}</dt><dd>{snapshot?.BudgetLimitUSD ? `$${snapshot.BudgetLimitUSD.toFixed(2)}` : t('unlimited')}</dd></div>
+              <div><dt>{t('reasoning')}</dt><dd>{snapshot?.ThinkingLevel || t('modelDefault')}</dd></div>
+              <div><dt>{t('inputOutput')}</dt><dd>{compactNumber(snapshot?.TotalInputTokens || 0)} / {compactNumber(snapshot?.TotalOutputTokens || 0)}</dd></div>
+              <div><dt>{t('cacheRead')}</dt><dd>{compactNumber(snapshot?.TotalCacheReadTokens || 0)}</dd></div>
             </dl>
           </section>
 
           <section className="agents-panel">
-            <div className="section-title"><span>AGENTS</span><small>{snapshot?.Agents.length || 0} active roles</small></div>
+            <div className="section-title"><span>{t('agentsHeading')}</span><small>{snapshot?.Agents.length || 0} {t('activeRoles')}</small></div>
             <div className="agent-list">
               {snapshot?.Agents.length ? snapshot.Agents.map((agent) => (
                 <div className="agent-row" key={agent.Name}>
@@ -175,12 +225,12 @@ export function Dashboard() {
                   <span><b>{agent.Name}</b><small>{agent.Summary || agent.State}</small></span>
                   <i className={agent.State.toLowerCase()} />
                 </div>
-              )) : <p className="empty-small">Agents wake when a writing task starts.</p>}
+              )) : <p className="empty-small">{t('agentsEmpty')}</p>}
             </div>
           </section>
 
           <section className="activity-panel">
-            <div className="section-title"><span>ACTIVITY</span><small>live</small></div>
+            <div className="section-title"><span>{t('activityHeading')}</span><small>{t('liveLabel')}</small></div>
             <div className="activity-list">
               {events.slice(-18).reverse().map((event, index) => (
                 <div className={`activity-row ${event.Level}`} key={event.ID || `${event.Time}-${index}`}>
@@ -188,7 +238,7 @@ export function Dashboard() {
                   <span><b>{event.Category}</b>{event.Summary}</span>
                 </div>
               ))}
-              {!events.length && <p className="empty-small">Runtime events will stream here.</p>}
+              {!events.length && <p className="empty-small">{t('activityEmpty')}</p>}
             </div>
           </section>
         </aside>
@@ -209,6 +259,7 @@ export function Dashboard() {
 }
 
 function StudioView({ snapshot, stream, prompt, setPrompt, command, setCommand, busy, run, onColdCoCreate, onStageCoCreate }: any) {
+  const { t } = useI18n()
   const hasBook = Boolean(snapshot?.BookTitle || snapshot?.Phase || snapshot?.IsRunning)
   const running = Boolean(snapshot?.IsRunning)
   const completed = snapshot?.RuntimeState === 'completed' || snapshot?.Phase === 'complete'
@@ -216,16 +267,16 @@ function StudioView({ snapshot, stream, prompt, setPrompt, command, setCommand, 
   if (!hasBook) {
     return (
       <div className="start-screen">
-        <div className="start-kicker">YOUR STORY STARTS HERE</div>
-        <h1>Turn an idea into a<br /><em>finished novel.</em></h1>
-        <p>Describe the story you want, or shape it through a guided conversation with your co-creator.</p>
+        <div className="start-kicker">{t('startKicker')}</div>
+        <h1>{t('startTitle1')}<br /><em>{t('startTitle2')}</em></h1>
+        <p>{t('startSubtitle')}</p>
         <WritingControls snapshot={snapshot} />
         <form className="idea-box" onSubmit={(event) => { event.preventDefault(); void run(() => api.start(prompt)) }}>
-          <textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="A near-future mystery about a memory archivist who discovers one of her own memories has been forged…" required />
-          <div><span>{prompt.length} characters</span><button className="button primary" disabled={busy || !prompt.trim()}>Start writing <b>→</b></button></div>
+          <textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder={t('ideaPlaceholder')} required />
+          <div><span>{prompt.length} {t('charactersCount')}</span><button className="button primary" disabled={busy || !prompt.trim()}>{t('btnStartWriting')} <b>→</b></button></div>
         </form>
-        <button className="cocreate-callout" onClick={onColdCoCreate}><span>✦</span><span><b>Not sure where to begin?</b><small>Build the premise together with the AI co-creator.</small></span><em>Open co-create →</em></button>
-        <label className="brief-upload">Load creative brief / outline (.txt, .md, .markdown)<input type="file" accept=".txt,.md,.markdown" onChange={(event) => { const file = event.target.files?.[0]; if (file) void file.text().then(setPrompt) }} /></label>
+        <button className="cocreate-callout" onClick={onColdCoCreate}><span>✦</span><span><b>{t('coCreateCardTitle')}</b><small>{t('coCreateCardDesc')}</small></span><em>{t('btnOpenCoCreate')}</em></button>
+        <label className="brief-upload">{t('loadBriefOutline')}<input type="file" accept=".txt,.md,.markdown" onChange={(event) => { const file = event.target.files?.[0]; if (file) void file.text().then(setPrompt) }} /></label>
       </div>
     )
   }
@@ -233,21 +284,21 @@ function StudioView({ snapshot, stream, prompt, setPrompt, command, setCommand, 
   return (
     <div className="studio-view">
       <div className="stage-heading">
-        <div><span className="eyebrow">CURRENT WORKSPACE</span><h1>{snapshot.BookTitle || 'Planning your story'}</h1><p>{snapshot.StatusLabel || 'The writing engine is ready.'}</p></div>
-        <button className="button accent" onClick={onStageCoCreate}>✦ Plan together</button>
+        <div><span className="eyebrow">{t('currentWorkspace')}</span><h1>{snapshot.BookTitle || t('defaultStoryTitle')}</h1><p>{snapshot.StatusLabel || t('engineReady')}</p></div>
+        <button className="button accent" onClick={onStageCoCreate}>{t('btnPlanTogether')}</button>
       </div>
 
       <div className="now-card">
         <div className="now-index">{String(snapshot.InProgressChapter || snapshot.CurrentChapter || 1).padStart(2, '0')}</div>
-        <div><span className="eyebrow">{running ? 'WRITING NOW' : 'NEXT CHAPTER'}</span><h2>{snapshot.Flow || snapshot.Phase}</h2><p>{snapshot.LastCommitSummary || snapshot.RecoveryLabel || 'Ready for your direction.'}</p></div>
-        {running ? <button className="button danger" onClick={() => void run(() => api.abort(), 'Writing paused.')}>Pause</button> : (
-          <button className="button primary" onClick={() => void run(() => api.resume())} disabled={busy || completed}>Resume</button>
+        <div><span className="eyebrow">{running ? t('writingNow') : t('nextChapter')}</span><h2>{snapshot.Flow || snapshot.Phase}</h2><p>{snapshot.LastCommitSummary || snapshot.RecoveryLabel || 'Ready for your direction.'}</p></div>
+        {running ? <button className="button danger" onClick={() => void run(() => api.abort(), 'Writing paused.')}>{t('btnPause')}</button> : (
+          <button className="button primary" onClick={() => void run(() => api.resume())} disabled={busy || completed}>{t('btnResume')}</button>
         )}
       </div>
 
       <section className="stream-panel">
-        <div className="panel-heading"><span><i className={running ? 'pulse' : ''} />LIVE MODEL OUTPUT</span><small>{stream.length ? `${formatNumber(stream.length)} chars` : 'waiting'}</small></div>
-        <div className="stream-copy">{stream ? <MarkdownText text={stream} streaming={running} /> : <span className="stream-empty">Model reasoning and prose will appear here while an agent is working.</span>}</div>
+        <div className="panel-heading"><span><i className={running ? 'pulse' : ''} />{t('liveModelOutput')}</span><small>{stream.length ? `${formatNumber(stream.length)} chars` : t('waitingChars')}</small></div>
+        <div className="stream-copy">{stream ? <MarkdownText text={stream} streaming={running} /> : <span className="stream-empty">{t('streamEmpty')}</span>}</div>
       </section>
 
       <form className="command-box" onSubmit={(event) => {
@@ -257,16 +308,16 @@ function StudioView({ snapshot, stream, prompt, setPrompt, command, setCommand, 
         void run(() => running ? api.steer(value) : api.continueIdle(value), running ? 'Direction queued.' : 'Writing resumed.')
         setCommand('')
       }}>
-        <textarea value={command} onChange={(event) => setCommand(event.target.value)} placeholder={running ? 'Steer the current work without stopping it…' : 'Give the engine a new direction or ask it to continue…'} />
+        <textarea value={command} onChange={(event) => setCommand(event.target.value)} placeholder={running ? t('commandPlaceholderRunning') : t('commandPlaceholderIdle')} />
         <div>
           <div className="mode-switch">
-            <button type="button" className={snapshot.AdvanceMode === 'auto' ? 'active' : ''} onClick={() => void run(() => api.setReviewMode('auto'))}>Auto</button>
-            <button type="button" className={snapshot.AdvanceMode !== 'auto' ? 'active' : ''} onClick={() => void run(() => api.setReviewMode('review'))}>Review each</button>
+            <button type="button" className={snapshot.AdvanceMode === 'auto' ? 'active' : ''} onClick={() => void run(() => api.setReviewMode('auto'))}>{t('modeAuto')}</button>
+            <button type="button" className={snapshot.AdvanceMode !== 'auto' ? 'active' : ''} onClick={() => void run(() => api.setReviewMode('review'))}>{t('modeReview')}</button>
           </div>
           <div className="command-actions">
-            {snapshot.HasAdvanceHold && <button type="button" className="button ghost" onClick={() => void run(() => api.advanceNext())}>Approve next</button>}
-            {completed && <button type="button" className="button ghost" onClick={() => void run(() => api.reopen(command))}>Reopen book</button>}
-            <button className="button primary" disabled={!command.trim() || busy}>{running ? 'Send direction' : 'Continue'} <b>→</b></button>
+            {snapshot.HasAdvanceHold && <button type="button" className="button ghost" onClick={() => void run(() => api.advanceNext())}>{t('btnApproveNext')}</button>}
+            {completed && <button type="button" className="button ghost" onClick={() => void run(() => api.reopen(command))}>{t('btnReopenBook')}</button>}
+            <button className="button primary" disabled={!command.trim() || busy}>{running ? t('btnSendDirection') : t('btnContinue')} <b>→</b></button>
           </div>
         </div>
       </form>
@@ -274,24 +325,317 @@ function StudioView({ snapshot, stream, prompt, setPrompt, command, setCommand, 
   )
 }
 
-function ManuscriptView({ book, chapter, selected, onSelect }: { book: BookSnapshot | null; chapter: ChapterDetail | null; selected: number; onSelect: (n: number) => void }) {
-  if (!book?.chapters.length) return <div className="empty-page"><span>▤</span><h2>No manuscript yet</h2><p>Start a novel or import an existing manuscript to browse chapters here.</p></div>
-  const active = selected || book.chapters.find((item) => item.status === 'completed')?.chapter || 1
+function ManuscriptView({
+  book,
+  chapter,
+  selected,
+  loading,
+  onSelect,
+  onChapterUpdated,
+}: {
+  book: BookSnapshot | null
+  chapter: ChapterDetail | null
+  selected: number
+  loading: boolean
+  onSelect: (n: number) => void
+  onChapterUpdated?: (result: { chapter: number; status: string; wordCount: number; synced: boolean }) => void
+}) {
+  const { t, lang } = useI18n()
+  const [tab, setTab] = useState<'content' | 'plan'>('content')
+  const [isEditing, setIsEditing] = useState(false)
+  const [editContent, setEditContent] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+
+  const active = selected || book?.chapters.find((item) => item.status === 'completed')?.chapter || book?.chapters[0]?.chapter || 1
+
+  useEffect(() => {
+    setIsEditing(false)
+    setSaveError(null)
+    setEditContent(chapter?.content || '')
+  }, [active, chapter?.content])
+
+  if (!book?.chapters.length) {
+    return (
+      <div className="empty-page">
+        <span>▤</span>
+        <h2>{t('noManuscriptTitle')}</h2>
+        <p>{t('noManuscriptDesc')}</p>
+      </div>
+    )
+  }
   const item = book.chapters.find((entry) => entry.chapter === active)
+  const isLoadedForActive = Boolean(chapter && chapter.chapter === active && !loading)
+
+  function startEdit() {
+    setEditContent(chapter?.content || '')
+    setSaveError(null)
+    setIsEditing(true)
+  }
+
+  async function handleSave(commit: boolean, sync: boolean) {
+    setSaving(true)
+    setSaveError(null)
+    try {
+      const res = await api.updateChapter(active, editContent, { commit, sync })
+      setIsEditing(false)
+      onChapterUpdated?.(res)
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const hasContent = Boolean(isLoadedForActive && chapter?.content)
+  const displayTab = hasContent ? tab : 'plan'
+
   return (
     <div className="reader-view">
-      <header><span className="eyebrow">MANUSCRIPT · CHAPTER {active}</span><h1>{item?.title || `Chapter ${active}`}</h1><p>{item?.summary || item?.coreEvent}</p></header>
-      <article>{chapter?.content ? <MarkdownText text={chapter.content} /> : <div className="empty-page compact"><h2>Chapter not written yet</h2><p>The outline is ready, but no draft has been saved.</p></div>}</article>
+      <header>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '10px' }}>
+          <div>
+            <span className="eyebrow">
+              {item?.volume ? `VOLUME ${item.volume} · ARC ${item.arc || 1} · ` : ''}{lang === 'vi' ? 'CHƯƠNG' : 'CHAPTER'} {active}
+            </span>
+            <h1>{item?.title || chapter?.outline?.title || `${lang === 'vi' ? 'Chương' : 'Chapter'} ${active}`}</h1>
+            <p>{chapter?.summary?.summary || item?.summary || item?.coreEvent || chapter?.outline?.core_event}</p>
+          </div>
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', marginTop: '6px' }}>
+            {item?.status && (
+              <span className={`status-badge ${item.status === 'completed' ? 'running' : ''}`}>
+                <i />{item.status === 'completed' ? t('statusCompleted') : item.status === 'writing' ? t('statusWriting') : t('statusPlanned')}
+              </span>
+            )}
+            {!isEditing && isLoadedForActive && (
+              <button className="button ghost edit-chapter-btn" onClick={startEdit}>
+                ✎ {t('btnEditChapter')}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {hasContent && !isEditing && (
+          <div className="reader-tabs">
+            <button className={`reader-tab ${displayTab === 'content' ? 'active' : ''}`} onClick={() => setTab('content')}>
+              {t('tabProse')}
+            </button>
+            <button className={`reader-tab ${displayTab === 'plan' ? 'active' : ''}`} onClick={() => setTab('plan')}>
+              {t('tabPlan')}
+            </button>
+          </div>
+        )}
+      </header>
+
+      {!isLoadedForActive ? (
+        <div className="chapter-loading-box">
+          <div className="spinner" />
+          <span>{t('loadingChapter')} {active}...</span>
+        </div>
+      ) : isEditing ? (
+        <div className="chapter-editor-box">
+          <div className="editor-toolbar">
+            <span>{t('editingChapterNotice')}</span>
+            <div className="editor-stats">
+              <span>{formatNumber(editContent.length)} chars</span>
+              <span>{formatNumber(editContent.trim() ? editContent.trim().split(/\s+/).length : 0)} {t('wordsCount')}</span>
+            </div>
+          </div>
+          <textarea
+            className="chapter-editor-textarea"
+            value={editContent}
+            onChange={(e) => setEditContent(e.target.value)}
+            placeholder="Nhập hoặc chỉnh sửa nội dung chương..."
+          />
+          {saveError && <p className="form-error" style={{ margin: '8px 16px' }}>{saveError}</p>}
+          <div className="editor-actions">
+            <button className="button ghost" disabled={saving} onClick={() => setIsEditing(false)}>
+              {t('btnCancelEdit')}
+            </button>
+            <button className="button ghost" disabled={saving} onClick={() => void handleSave(false, false)}>
+              {saving ? t('savingChapter') : t('btnSaveDraft')}
+            </button>
+            <button className="button ghost" disabled={saving} onClick={() => void handleSave(true, false)}>
+              {saving ? t('savingChapter') : t('btnSaveCommit')}
+            </button>
+            <button className="button primary" disabled={saving} onClick={() => void handleSave(true, true)}>
+              {saving ? t('savingChapter') : t('btnCommitSync')}
+            </button>
+          </div>
+        </div>
+      ) : displayTab === 'content' && chapter?.content ? (
+        <article>
+          <MarkdownText text={chapter.content} />
+        </article>
+      ) : (
+        <ChapterOutlineCard active={active} item={item} chapter={chapter} hasContent={hasContent} />
+      )}
+
       <footer>
-        <button disabled={active <= 1} onClick={() => onSelect(active - 1)}>← Previous</button>
-        <span>{item?.wordCount ? `${formatNumber(item.wordCount)} words` : chapter?.status}</span>
-        <button disabled={active >= book.chapters.length} onClick={() => onSelect(active + 1)}>Next →</button>
+        <button disabled={active <= 1} onClick={() => onSelect(active - 1)}>
+          {t('btnPrevChapter')}
+        </button>
+        <span>
+          {item?.wordCount ? `${formatNumber(item.wordCount)} ${t('wordsCount')}` : chapter?.content ? `${formatNumber(chapter.content.length)} chars` : t('statusPlanned')}
+        </span>
+        <button disabled={active >= book.chapters.length} onClick={() => onSelect(active + 1)}>
+          {t('btnNextChapter')}
+        </button>
       </footer>
     </div>
   )
 }
 
+function ChapterOutlineCard({
+  active,
+  item,
+  chapter,
+  hasContent,
+}: {
+  active: number
+  item?: any
+  chapter?: ChapterDetail | null
+  hasContent: boolean
+}) {
+  const { t } = useI18n()
+  const outline = chapter?.outline
+  const summary = chapter?.summary
+  const coreEvent = outline?.core_event || item?.coreEvent
+  const hook = outline?.hook
+  const scenes = outline?.scenes || []
+  const characters = summary?.characters || []
+
+  return (
+    <div className="chapter-plan-card">
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', flexWrap: 'wrap', gap: '8px' }}>
+        <h3>{t('outlineDetailOfChapter')} {active}: {item?.title || outline?.title || '—'}</h3>
+        {!hasContent && (
+          <span style={{ fontSize: '11px', color: '#99532f', background: 'var(--orange-soft)', padding: '4px 10px', borderRadius: '12px', fontWeight: 600 }}>
+            {t('unwrittenNotice')}
+          </span>
+        )}
+      </div>
+
+      {coreEvent && (
+        <div className="plan-item">
+          <b>{t('coreEvent')}</b>
+          <p>{coreEvent}</p>
+        </div>
+      )}
+
+      {hook && (
+        <div className="plan-item">
+          <b>{t('endHook')}</b>
+          <p style={{ color: 'var(--orange)', fontWeight: 500 }}>{hook}</p>
+        </div>
+      )}
+
+      {scenes.length > 0 && (
+        <div className="plan-item">
+          <b>{t('plannedScenes')} ({scenes.length} {t('scenesUnit')})</b>
+          <ul className="scene-list">
+            {scenes.map((scene, idx) => (
+              <li key={idx}>
+                <span>{t('scenePrefix')} {idx + 1}:</span>
+                <div>{scene}</div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {summary?.summary && (
+        <div className="plan-item">
+          <b>{t('summaryEvent')}</b>
+          <p>{summary.summary}</p>
+        </div>
+      )}
+
+      {characters.length > 0 && (
+        <div className="plan-item">
+          <b>{t('charactersPresent')}</b>
+          <p>{characters.join(', ')}</p>
+        </div>
+      )}
+
+      {!coreEvent && !hook && scenes.length === 0 && (
+        <p style={{ color: 'var(--muted)', fontStyle: 'italic', fontSize: '12px', margin: '14px 0 0' }}>
+          {t('skeletonChapterNotice')}
+        </p>
+      )}
+    </div>
+  )
+}
+
+function OutlineView({
+  book,
+  snapshot,
+  selected,
+  onSelect,
+}: {
+  book: BookSnapshot | null
+  snapshot: any
+  selected: number
+  onSelect: (chapter: number) => void
+}) {
+  const { t, lang } = useI18n()
+  if (!book?.chapters.length) {
+    return (
+      <div className="empty-page">
+        <span>☰</span>
+        <h2>{t('noOutlineTitle')}</h2>
+        <p>{t('noOutlineDesc')}</p>
+      </div>
+    )
+  }
+
+  const completedCount = snapshot?.CompletedCount || book.chapters.filter((c) => c.status === 'completed').length
+  const totalChapters = snapshot?.TotalChapters || book.chapters.length
+  const progressPercent = totalChapters ? Math.min(100, Math.round((completedCount / totalChapters) * 100)) : 0
+
+  return (
+    <div className="outline-view">
+      <div className="outline-hero">
+        <span className="eyebrow">{t('workStructure')}</span>
+        <h1>{book.name || snapshot?.BookTitle || t('novelOutline')}</h1>
+        <p>{book.premise || snapshot?.Synopsis || 'Toàn bộ kế hoạch phân chương và nhịp điệu phát triển cốt truyện.'}</p>
+        <div className="outline-stats">
+          <span>{t('progressLabel')}: <strong>{progressPercent}%</strong></span>
+          <span>{t('chapterCountLabel')}: <strong>{completedCount} / {totalChapters}</strong></span>
+          <span>{t('totalWordsLabel')}: <strong>{formatNumber(snapshot?.TotalWordCount || 0)} {t('wordsCount')}</strong></span>
+        </div>
+      </div>
+
+      <div className="outline-grid">
+        {book.chapters.map((item) => (
+          <div
+            key={item.chapter}
+            className={`outline-card ${selected === item.chapter ? 'selected' : ''}`}
+            onClick={() => onSelect(item.chapter)}
+          >
+            <div>
+              <div className="outline-card-head">
+                <span>{lang === 'vi' ? 'CHƯƠNG' : 'CHAPTER'} {item.chapter}</span>
+                <span className={`status-badge ${item.status === 'completed' ? 'running' : ''}`}>
+                  <i />{item.status === 'completed' ? t('statusCompleted') : item.status === 'writing' ? t('statusWriting') : t('statusPlanned')}
+                </span>
+              </div>
+              <h3>{item.title || item.coreEvent || `${lang === 'vi' ? 'Chương' : 'Chapter'} ${item.chapter}`}</h3>
+              <p>{item.summary || item.coreEvent || t('plannedChapter')}</p>
+            </div>
+            <div className="outline-card-footer">
+              <span>{item.wordCount > 0 ? `${formatNumber(item.wordCount)} ${t('wordsCount')}` : t('notWrittenYet')}</span>
+              <em>{item.status === 'completed' ? t('readManuscript') : t('viewOutline')}</em>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 function SettingsModal({ onClose, onNotice }: { onClose: () => void; onNotice: (value: string) => void }) {
+  const { t } = useI18n()
   const [config, setConfig] = useState<ModelConfiguration | null>(null)
   const [selected, setSelected] = useState('')
   const [provider, setProvider] = useState<ProviderSnapshot | null>(null)
@@ -323,7 +667,7 @@ function SettingsModal({ onClose, onNotice }: { onClose: () => void; onNotice: (
   }
 
   return (
-    <Modal title="Studio settings" subtitle="Writing preferences, agent models and provider configuration." onClose={onClose} wide>
+    <Modal title={t('settingsModalTitle')} subtitle={t('settingsModalSubtitle')} onClose={onClose} wide>
       <WritingControls advanced />
       {!config || !provider ? <p>Loading configuration…</p> : <div className="settings-grid">
         <aside>
@@ -346,6 +690,7 @@ function SettingsModal({ onClose, onNotice }: { onClose: () => void; onNotice: (
 }
 
 function ImportModal({ event, onClose, onImported }: { event: any; onClose: () => void; onImported: () => void }) {
+  const { t } = useI18n()
   const [file, setFile] = useState<File | null>(null)
   const [guidance, setGuidance] = useState('')
   const [storyResolution, setStoryResolution] = useState('')
@@ -363,30 +708,92 @@ function ImportModal({ event, onClose, onImported }: { event: any; onClose: () =
   }
   useEffect(() => { if (event?.stage === 'done') onImported() }, [event?.stage, onImported])
   const percent = event?.total ? Math.round((event.current / event.total) * 100) : 0
-  return <Modal title="Import an existing novel" subtitle="Upload UTF-8 or GB18030 text. The engine will detect chapters and rebuild story memory." onClose={onClose}>
-    {!started ? <form className="stack-form" onSubmit={submit}>
-      <label className="file-drop"><input type="file" accept=".txt,text/plain" onChange={(e) => setFile(e.target.files?.[0] || null)} /><span>⇧</span><b>{file?.name || 'Choose a manuscript file'}</b><small>TXT · up to 64 MB</small></label>
-      <label>Segmentation guidance<textarea value={guidance} onChange={(e) => setGuidance(e.target.value)} placeholder="Optional: Interludes should be treated as standalone chapters…" /></label>
-      <div className="form-row"><label>Story status<select value={storyResolution} onChange={(e) => setStoryResolution(e.target.value)}><option value="">Let AI decide</option><option value="open">Ongoing / open</option><option value="closed">Finished / closed</option></select></label><label className="check-label"><input type="checkbox" checked={continueAfter} onChange={(e) => setContinueAfter(e.target.checked)} />Continue writing after import</label></div>
-      {error && <p className="form-error">{error}</p>}<div className="modal-actions"><button className="button ghost" type="button" onClick={onClose}>Cancel</button><button className="button primary" disabled={!file}>Start import</button></div>
-    </form> : <div className="import-progress"><span className={event?.stage === 'error' ? 'error' : ''}>{event?.stage === 'done' ? '✓' : event?.stage === 'error' ? '!' : '↻'}</span><h3>{humanStage(event?.stage || 'ingesting')}</h3><p>{event?.error || event?.message || 'Preparing your manuscript…'}</p><div className="progress-track large"><i style={{ width: `${event?.stage === 'done' ? 100 : percent}%` }} /></div><small>{event?.total ? `${event.current} / ${event.total}` : 'This can take a while for long books.'}</small>{error && <p className="form-error">{error}</p>}{event?.stage === 'awaiting_confirmation' && <button className="button primary" onClick={() => void resume({ acceptSegmentation: true })}>Confirm chapter structure</button>}{event?.stage === 'awaiting_story_status' && <div className="resume-choices"><button className="button ghost" onClick={() => void resume({ storyResolution: 'open' })}>Story continues</button><button className="button primary" onClick={() => void resume({ storyResolution: 'closed' })}>Story is complete</button></div>}{(event?.stage === 'done' || event?.stage === 'error') && <button className="button primary" onClick={onClose}>Done</button>}</div>}
-  </Modal>
+  return (
+    <Modal title={t('importModalTitle')} subtitle={t('importModalSubtitle')} onClose={onClose}>
+      {!started ? (
+        <form className="stack-form" onSubmit={submit}>
+          <label className="file-drop">
+            <input type="file" accept=".txt,text/plain" onChange={(e) => setFile(e.target.files?.[0] || null)} />
+            <span>⇧</span>
+            <b>{file?.name || t('importModalSubtitle')}</b>
+            <small>TXT · up to 64 MB</small>
+          </label>
+          <label>
+            Segmentation guidance
+            <textarea value={guidance} onChange={(e) => setGuidance(e.target.value)} placeholder="Optional: Interludes should be treated as standalone chapters…" />
+          </label>
+          <div className="form-row">
+            <label>
+              Story status
+              <select value={storyResolution} onChange={(e) => setStoryResolution(e.target.value)}>
+                <option value="">Let AI decide</option>
+                <option value="open">Ongoing / open</option>
+                <option value="closed">Finished / closed</option>
+              </select>
+            </label>
+            <label className="check-label">
+              <input type="checkbox" checked={continueAfter} onChange={(e) => setContinueAfter(e.target.checked)} />
+              Continue writing after import
+            </label>
+          </div>
+          {error && <p className="form-error">{error}</p>}
+          <div className="modal-actions">
+            <button className="button ghost" type="button" onClick={onClose}>{t('btnCancel')}</button>
+            <button className="button primary" disabled={!file}>Start import</button>
+          </div>
+        </form>
+      ) : (
+        <div className="import-progress">
+          <span className={event?.stage === 'error' ? 'error' : ''}>
+            {event?.stage === 'done' ? '✓' : event?.stage === 'error' ? '!' : '↻'}
+          </span>
+          <h3>{humanStage(event?.stage || 'ingesting')}</h3>
+          <p>{event?.error || event?.message || 'Preparing your manuscript…'}</p>
+          <div className="progress-track large">
+            <i style={{ width: `${event?.stage === 'done' ? 100 : percent}%` }} />
+          </div>
+          <small>{event?.total ? `${event.current} / ${event.total}` : 'This can take a while for long books.'}</small>
+          {error && <p className="form-error">{error}</p>}
+          {event?.stage === 'awaiting_confirmation' && (
+            <button className="button primary" onClick={() => void resume({ acceptSegmentation: true })}>
+              Confirm chapter structure
+            </button>
+          )}
+          {event?.stage === 'awaiting_story_status' && (
+            <div className="resume-choices">
+              <button className="button ghost" onClick={() => void resume({ storyResolution: 'open' })}>
+                Story continues
+              </button>
+              <button className="button primary" onClick={() => void resume({ storyResolution: 'closed' })}>
+                Story is complete
+              </button>
+            </div>
+          )}
+          {(event?.stage === 'done' || event?.stage === 'error') && (
+            <button className="button primary" onClick={onClose}>{t('btnDone')}</button>
+          )}
+        </div>
+      )}
+    </Modal>
+  )
 }
 
 function ExportModal({ total, onClose }: { total: number; onClose: () => void }) {
+  const { t } = useI18n()
   const [format, setFormat] = useState<'txt' | 'epub'>('epub')
   const [from, setFrom] = useState(1)
   const [to, setTo] = useState(total)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  return <Modal title="Export manuscript" subtitle="Create a reader-ready file from completed chapters." onClose={onClose}>
-    <div className="format-picker"><button className={format === 'epub' ? 'active' : ''} onClick={() => setFormat('epub')}><span>EPUB</span><b>E-book</b><small>Table of contents and reader styling</small></button><button className={format === 'txt' ? 'active' : ''} onClick={() => setFormat('txt')}><span>TXT</span><b>Plain text</b><small>Simple, portable UTF-8 manuscript</small></button></div>
-    <div className="form-row"><label>From chapter<input type="number" min="1" max={total} value={from} onChange={(e) => setFrom(Number(e.target.value))} /></label><label>To chapter<input type="number" min="1" max={total} value={to} onChange={(e) => setTo(Number(e.target.value))} /></label></div>
-    {error && <p className="form-error">{error}</p>}<div className="modal-actions"><button className="button ghost" onClick={onClose}>Cancel</button><button className="button primary" disabled={busy || from > to} onClick={async () => { setBusy(true); setError(null); try { await api.exportNovel(format, from, to); onClose() } catch (err) { setError(messageOf(err)); setBusy(false) } }}>{busy ? 'Preparing…' : `Download .${format}`}</button></div>
+  return <Modal title={t('exportModalTitle')} subtitle={t('exportModalSubtitle')} onClose={onClose}>
+    <div className="format-picker"><button className={format === 'epub' ? 'active' : ''} onClick={() => setFormat('epub')}><span>EPUB</span><b>E-book</b><small>{t('formatEpub')}</small></button><button className={format === 'txt' ? 'active' : ''} onClick={() => setFormat('txt')}><span>TXT</span><b>Plain text</b><small>{t('formatTxt')}</small></button></div>
+    <div className="form-row"><label>{t('fromChapter')}<input type="number" min="1" max={total} value={from} onChange={(e) => setFrom(Number(e.target.value))} /></label><label>{t('toChapter')}<input type="number" min="1" max={total} value={to} onChange={(e) => setTo(Number(e.target.value))} /></label></div>
+    {error && <p className="form-error">{error}</p>}<div className="modal-actions"><button className="button ghost" onClick={onClose}>{t('btnCancel')}</button><button className="button primary" disabled={busy || from > to} onClick={async () => { setBusy(true); setError(null); try { await api.exportNovel(format, from, to); onClose() } catch (err) { setError(messageOf(err)); setBusy(false) } }}>{busy ? 'Preparing…' : `${t('downloadFormat')} .${format}`}</button></div>
   </Modal>
 }
 
 function CoCreateModal({ stage, onClose, onStarted }: { stage: boolean; onClose: () => void; onStarted: () => void }) {
+  const { t } = useI18n()
   type ChatMessage = CoCreateMessage & { display?: string }
   const [history, setHistory] = useState<ChatMessage[]>([])
   const [input, setInput] = useState('')
@@ -411,8 +818,8 @@ function CoCreateModal({ stage, onClose, onStarted }: { stage: boolean; onClose:
     try { if (stage) await api.resumeFromCoCreate(draft); else await api.start(draft); onStarted() } catch (err) { setError(messageOf(err)); setBusy(false) }
   }
   async function close() { if (stage) await api.cancelCoCreate().catch(() => undefined); onClose() }
-  return <Modal title={stage ? 'Plan the next stage together' : 'Co-create your novel'} subtitle={stage ? 'The engine is paused while you shape the next direction.' : 'Talk through the idea; the co-creator keeps a production-ready brief for you.'} onClose={() => void close()} wide>
-    <div className="cocreate-layout"><div className="conversation"><div className="messages">{!history.length && <div className="assistant-intro"><span>✦</span><div><b>Let’s shape the story.</b><p>{stage ? 'What would you like to change or explore in the next stage?' : 'Tell me the seed of your idea—even a mood, character, or single scene is enough.'}</p></div></div>}{history.map((message, index) => <div key={index} className={`message ${message.role}`}><small>{message.role === 'user' ? 'You' : 'Co-creator'}</small><p>{message.display || message.content}</p></div>)}{busy && <div className="typing"><i /><i /><i /></div>}</div>{suggestions.length > 0 && <div className="suggestions">{suggestions.map((value) => <button key={value} onClick={() => void send(value)}>{value}</button>)}</div>}<form onSubmit={(e) => { e.preventDefault(); void send() }}><textarea value={input} onChange={(e) => setInput(e.target.value)} placeholder="Reply to your co-creator…" /><button className="button primary" disabled={!input.trim() || busy}>Send</button></form></div><aside className="brief-panel"><span className="eyebrow">LIVE CREATIVE BRIEF</span>{draft ? <pre>{draft}</pre> : <p>Your premise, characters, tone and constraints will be compiled here as you talk.</p>}<div className={`readiness ${ready ? 'ready' : ''}`}><i />{ready ? 'Ready for the writing engine' : 'Still gathering key details'}</div><button className="button primary" disabled={!draft.trim() || busy} onClick={() => void finish()}>{stage ? 'Apply plan & resume' : 'Start writing from brief'} →</button></aside></div>{error && <p className="form-error modal-error">{error}</p>}
+  return <Modal title={stage ? t('coCreateModalTitleStage') : t('coCreateModalTitleCold')} subtitle={stage ? t('coCreateModalSubtitleStage') : t('coCreateModalSubtitleCold')} onClose={() => void close()} wide>
+    <div className="cocreate-layout"><div className="conversation"><div className="messages">{!history.length && <div className="assistant-intro"><span>✦</span><div><b>{t('coCreateIntroLead')}</b><p>{stage ? t('coCreateIntroStage') : t('coCreateIntroCold')}</p></div></div>}{history.map((message, index) => <div key={index} className={`message ${message.role}`}><small>{message.role === 'user' ? 'You' : 'Co-creator'}</small><p>{message.display || message.content}</p></div>)}{busy && <div className="typing"><i /><i /><i /></div>}</div>{suggestions.length > 0 && <div className="suggestions">{suggestions.map((value) => <button key={value} onClick={() => void send(value)}>{value}</button>)}</div>}<form onSubmit={(e) => { e.preventDefault(); void send() }}><textarea value={input} onChange={(e) => setInput(e.target.value)} placeholder={t('replyToCoCreator')} /><button className="button primary" disabled={!input.trim() || busy}>{t('btnSend')}</button></form></div><aside className="brief-panel"><span className="eyebrow">{t('liveBrief')}</span>{draft ? <pre>{draft}</pre> : <p>Your premise, characters, tone and constraints will be compiled here as you talk.</p>}<div className={`readiness ${ready ? 'ready' : ''}`}><i />{ready ? t('readyForEngine') : t('gatheringDetails')}</div><button className="button primary" disabled={!draft.trim() || busy} onClick={() => void finish()}>{stage ? t('btnApplyStageBrief') : t('btnApplyBrief')}</button></aside></div>{error && <p className="form-error modal-error">{error}</p>}
   </Modal>
 }
 

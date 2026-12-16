@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { getSetupStatus } from './api/client'
+import { I18nProvider } from './i18n/I18nContext'
 import { Dashboard } from './routes/Dashboard'
 import { Onboarding } from './routes/Onboarding'
 import { SSEProvider } from './state/SSEProvider'
@@ -22,12 +23,20 @@ function App() {
   }, [])
 
   if (setup === 'checking') return null
-  if (setup === 'needed') return <Onboarding onComplete={() => setSetup('ready')} />
+  if (setup === 'needed') {
+    return (
+      <I18nProvider>
+        <Onboarding onComplete={() => setSetup('ready')} />
+      </I18nProvider>
+    )
+  }
 
   return (
-    <SSEProvider>
-      <Dashboard />
-    </SSEProvider>
+    <I18nProvider>
+      <SSEProvider>
+        <Dashboard />
+      </SSEProvider>
+    </I18nProvider>
   )
 }
 

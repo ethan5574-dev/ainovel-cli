@@ -204,6 +204,28 @@ func (s *ProgressStore) MarkChapterComplete(chapter, wordCount int, hookType, do
 	})
 }
 
+// UpdateWordCount updates a chapter's word count and adjusts TotalWordCount.
+func (s *ProgressStore) UpdateWordCount(chapter, wordCount int) error {
+	return s.io.WithWriteLock(func() error {
+		p, err := s.loadUnlocked()
+		if err != nil {
+			return err
+		}
+		if p == nil {
+			return nil
+		}
+		if p.ChapterWordCounts == nil {
+			p.ChapterWordCounts = make(map[int]int)
+		}
+		if oldWC, ok := p.ChapterWordCounts[chapter]; ok {
+			p.TotalWordCount -= oldWC
+		}
+		p.ChapterWordCounts[chapter] = wordCount
+		p.TotalWordCount += wordCount
+		return s.saveUnlocked(p)
+	})
+}
+
 // MarkComplete 标记全书创作完成，并清除重开返工标记（完结即不再处于返工态）。
 func (s *ProgressStore) MarkComplete() error {
 	return s.io.WithWriteLock(func() error {

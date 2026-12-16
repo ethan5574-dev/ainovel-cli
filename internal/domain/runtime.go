@@ -191,6 +191,7 @@ type RunMeta struct {
 	StartedAt            string             `json:"started_at"`
 	Provider             string             `json:"provider,omitempty"`
 	Style                string             `json:"style"`
+	Language             string             `json:"language,omitempty"`
 	Model                string             `json:"model"`
 	PlanningTier         PlanningTier       `json:"planning_tier,omitempty"`
 	StartPrompt          string             `json:"start_prompt,omitempty"`           // 用户原始创作需求（输入事实，先于启动裁定落盘；裁定失败后据此补裁）

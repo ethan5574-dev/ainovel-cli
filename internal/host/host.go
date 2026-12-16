@@ -122,7 +122,7 @@ func New(cfg bootstrap.Config, bundle assets.Bundle, options ...NewOption) (*Hos
 			return
 		}
 		if err := bookLease.Close(); err != nil {
-			slog.Error("释放小说目录占用失败", "module", "host", "dir", cfg.OutputDir, "err", err)
+			slog.Error("Failed to release novel directory lease", "module", "host", "dir", cfg.OutputDir, "err", err)
 		}
 		if logCleanup != nil {
 			logCleanup()
@@ -151,6 +151,11 @@ func New(cfg bootstrap.Config, bundle assets.Bundle, options ...NewOption) (*Hos
 	// 未知 advance mode 直接返回结构化错误；禁止猜测降级后继续写盘。
 	if err := store.RunMeta.Init(cfg.Style, cfg.Provider, cfg.ModelName); err != nil {
 		return nil, fmt.Errorf("init run meta: %w", err)
+	}
+	if cfg.Language != "" {
+		_ = store.RunMeta.SetLanguage(cfg.Language)
+	} else if meta, err := store.RunMeta.Load(); err == nil && meta != nil && meta.Language != "" {
+		cfg.Language = meta.Language
 	}
 	// Refresh OpenRouter window/pricing metadata in a background goroutine, with a 24h disk cache.
 	modelreg.StartPricingRefresh(modelreg.DefaultRegistry(), bootstrap.DefaultConfigDir())
@@ -238,20 +243,20 @@ func New(cfg bootstrap.Config, bundle assets.Bundle, options ...NewOption) (*Hos
 		usage.SetOnCost(sentinel.OnCost)
 		// 计费盲区告警：模型不报 usage 时成本恒 0，预算永不触发——保险丝没接上必须喊人。
 		usage.SetOnMissingUsage(func() {
-			const blind = "预算盲区: 模型未返回 usage 数据，成本统计为 0，预算上限不会触发（自定义模型请确认注册表价格或上游 include_usage）"
+			const blind = "Budget blind spot: model returned no usage data; cost is reported as 0 and budget limits will not trigger"
 			h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Summary: blind, Level: "warn"})
-			h.notifier.Send(notify.Notification{Kind: notify.KindBudget, Level: "warn", Title: "ainovel: 预算", Body: blind})
+			h.notifier.Send(notify.Notification{Kind: notify.KindBudget, Level: "warn", Title: "ainovel: Budget", Body: blind})
 		})
 	}
 	// 统一前进闸门：执行一次性 hold，并阻止 review 模式下无许可的新章。
 	h.gate = NewChapterAdvanceGate(store,
 		func(reason string) {
 			h.abortWithEvent(reason, "info")
-			h.notifier.Send(notify.Notification{Kind: notify.KindAdvanceGate, Level: "info", Title: "ainovel: 等待验收", Body: reason})
+			h.notifier.Send(notify.Notification{Kind: notify.KindAdvanceGate, Level: "info", Title: "ainovel: Advance Hold", Body: reason})
 		},
 		func(level, summary string) {
 			h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Summary: summary, Level: level})
-			h.notifier.Send(notify.Notification{Kind: notify.KindAdvanceGate, Level: level, Title: "ainovel: 章节推进", Body: summary})
+			h.notifier.Send(notify.Notification{Kind: notify.KindAdvanceGate, Level: level, Title: "ainovel: Chapter Advance", Body: summary})
 		},
 	)
 	// StopGuard 拦截浮出：blocked 是高频自愈动作，只进屏内事件流（推送会刷屏）；
@@ -259,16 +264,16 @@ func New(cfg bootstrap.Config, bundle assets.Bundle, options ...NewOption) (*Hos
 	onGuardBlock = func(agent, reason string, n int32) {
 		switch reason {
 		case "escalated":
-			body := fmt.Sprintf("%s 连续 %d 次空转未落盘必要产物，本轮任务终止，交回 Engine 处理", agent, n)
-			h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Agent: agent, Summary: "StopGuard 升级: " + body, Level: "warn"})
+			body := fmt.Sprintf("%s made no required progress %d times; task terminated and handed back to Engine", agent, n)
+			h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Agent: agent, Summary: "StopGuard escalated: " + body, Level: "warn"})
 			h.notifier.Send(notify.Notification{Kind: notify.KindStopGuard, Level: "warn", Title: "ainovel: StopGuard", Body: body})
 		case "hard_stop":
-			body := fmt.Sprintf("%s 遭 provider 拒答（safety/content_filter），本轮任务立即终止", agent)
-			h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Agent: agent, Summary: "StopGuard 升级: " + body, Level: "warn"})
+			body := fmt.Sprintf("%s was rejected by provider (safety/content_filter); task terminated immediately", agent)
+			h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Agent: agent, Summary: "StopGuard escalated: " + body, Level: "warn"})
 			h.notifier.Send(notify.Notification{Kind: notify.KindStopGuard, Level: "warn", Title: "ainovel: StopGuard", Body: body})
 		default: // blocked
 			h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Agent: agent,
-				Summary: fmt.Sprintf("StopGuard: %s 未完成必要产物就试图结束，已拦截催促（连续第 %d 次）", agent, n), Level: "info"})
+				Summary: fmt.Sprintf("StopGuard: %s attempted to exit without required artifacts; nudged to continue (#%d)", agent, n), Level: "info"})
 		}
 	}
 	// Engine:确定性执行引擎(docs/engine-rfc.md)。arbiter 用 Default 模型(过渡限制,
@@ -382,7 +387,7 @@ func (h *Host) StartPrepared(rawRequirement string) error {
 	}
 	if h.cocreating {
 		h.mu.Unlock()
-		return fmt.Errorf("阶段共创进行中，请先结束共创")
+		return fmt.Errorf("stage co-creation in progress; please finish co-creation first")
 	}
 	h.mu.Unlock()
 
@@ -406,12 +411,12 @@ func (h *Host) StartPrepared(rawRequirement string) error {
 	// 输入事实先于裁定落盘:裁定失败(模型故障等)后 StartPrompt 仍在,
 	// 恢复/继续时引擎据此补裁(planStartFallback),启动失败不再是死局。
 	if err := h.store.RunMeta.SetStartPrompt(rawRequirement); err != nil {
-		return fmt.Errorf("记录创作需求: %w", err)
+		return fmt.Errorf("record start prompt: %w", err)
 	}
 
 	// 启动裁定:失败显式报错中止(启动期用户在场,报错优于猜测)。
 	start := time.Now()
-	decision, derr := runObservedDecision(h.observer, "启动裁定", func() (arbiter.PlanStartDecision, error) {
+	decision, derr := runObservedDecision(h.observer, "Plan start decision", func() (arbiter.PlanStartDecision, error) {
 		return arbiter.DecidePlanStart(h.runCtx, h.arbiterModel(),
 			h.bundle.Prompts.ArbiterPlanStart, rawRequirement, h.cfg.Style)
 	})
@@ -426,21 +431,21 @@ func (h *Host) StartPrepared(rawRequirement string) error {
 	}
 	var recErr error
 	if rec, recErr = h.store.Decisions.Append(rec); recErr != nil {
-		slog.Warn("启动裁定审计落盘失败", "module", "host", "err", recErr)
+		slog.Warn("plan start audit record failed", "module", "host", "err", recErr)
 	}
 	if derr != nil {
-		return fmt.Errorf("启动裁定失败: %w", derr)
+		return fmt.Errorf("plan start decision failed: %w", derr)
 	}
 	if err := h.store.RunMeta.SetPlanStart(domain.PlanStartRecord{
 		RawPrompt: rawRequirement, Planner: decision.Planner, PlannerTask: decision.Task, DecisionID: rec.ID,
 	}); err != nil {
-		return fmt.Errorf("记录启动裁定: %w", err)
+		return fmt.Errorf("record plan start decision: %w", err)
 	}
 
 	h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM",
-		Summary: fmt.Sprintf("开始创作（规划师: %s——%s）", decision.Planner, decision.Reason), Level: "info"})
+		Summary: fmt.Sprintf("Writing started (planner: %s — %s)", decision.Planner, decision.Reason), Level: "info"})
 	if !h.startEngine(&flow.Instruction{Agent: decision.Planner, Task: decision.Task, Reason: decision.Reason}) {
-		return fmt.Errorf("Engine 已在运行或正在停止，无法启动新书")
+		return fmt.Errorf("Engine is already running or stopping, cannot start new book")
 	}
 	return nil
 }
@@ -519,14 +524,14 @@ func (h *Host) Reopen(direction string) error {
 	switch {
 	case h.lifecycle == lifecycleRunning:
 		h.mu.Unlock()
-		return fmt.Errorf("创作引擎运行中，无需重开")
+		return fmt.Errorf("writing engine is currently running, no need to reopen")
 	case h.cocreating:
 		h.mu.Unlock()
-		return fmt.Errorf("阶段共创进行中，请先结束共创")
+		return fmt.Errorf("stage co-creation in progress; please finish co-creation first")
 	case h.exclusive != "":
 		ex := h.exclusive
 		h.mu.Unlock()
-		return fmt.Errorf("%s进行中，请先完成后再重开", ex)
+		return fmt.Errorf("%s in progress; please finish it before reopening", ex)
 	}
 	h.mu.Unlock()
 	if err := h.requireCleanChapters(); err != nil {
@@ -543,7 +548,7 @@ func (h *Host) Reopen(direction string) error {
 	h.emitEvent(reopenEvent)
 	if d := strings.TrimSpace(direction); d != "" {
 		if err := h.store.RunMeta.SetPendingSteer(d); err != nil {
-			return fmt.Errorf("已重开，但续写方向登记失败：%v，请直接在输入框重新输入方向", err)
+			return fmt.Errorf("reopened, but direction registration failed: %v", err)
 		}
 	}
 	return nil
@@ -558,12 +563,12 @@ func (h *Host) Resume() (string, error) {
 	}
 	if h.cocreating {
 		h.mu.Unlock()
-		return "", fmt.Errorf("阶段共创进行中，请先结束共创")
+		return "", fmt.Errorf("stage co-creation in progress; please finish co-creation first")
 	}
 	if h.exclusive != "" {
 		ex := h.exclusive
 		h.mu.Unlock()
-		return "", fmt.Errorf("%s进行中，请先完成后再恢复创作", ex)
+		return "", fmt.Errorf("%s in progress; please finish it before resuming writing", ex)
 	}
 	h.mu.Unlock()
 	label, err := resumeLabel(h.store)
@@ -773,13 +778,13 @@ func (h *Host) Continue(text string) error {
 	h.mu.Lock()
 	if h.cocreating {
 		h.mu.Unlock()
-		return fmt.Errorf("阶段共创进行中，请先结束共创")
+		return fmt.Errorf("stage co-creation in progress; please finish co-creation first")
 	}
 	if h.exclusive != "" {
 		ex := h.exclusive
 		h.mu.Unlock()
 		// 独占作业期间必须在裁定前挡住：否则 Arbiter 已改 PendingSteer/规则/控制态，引擎才被门禁拦下。
-		return fmt.Errorf("%s进行中，请先完成后再继续创作", ex)
+		return fmt.Errorf("%s in progress; please finish it before continuing writing", ex)
 	}
 	h.mu.Unlock()
 	if err := h.requireCleanChapters(); err != nil {
@@ -790,11 +795,11 @@ func (h *Host) Continue(text string) error {
 	}
 
 	err, launched := h.runAsync(func() error {
-		h.emitEvent(Event{Time: time.Now(), Category: "USER", Summary: "[继续] " + text, Level: "info"})
+		h.emitEvent(Event{Time: time.Now(), Category: "USER", Summary: "[Continue] " + text, Level: "info"})
 		return h.doIntervention(text, true)
 	})
 	if !launched {
-		return fmt.Errorf("Host 正在关闭，不能继续创作")
+		return fmt.Errorf("Host is closing, cannot continue writing")
 	}
 	return err
 }
@@ -807,16 +812,16 @@ func (h *Host) SetAdvanceMode(mode domain.ChapterAdvanceMode) error {
 	if err := h.store.RunMeta.SetAdvanceMode(mode); err != nil {
 		return err
 	}
-	label := "自动推进"
+	label := "auto advancement"
 	if mode == domain.ChapterAdvanceReview {
-		label = "逐章验收"
+		label = "chapter review"
 	}
-	summary := "章节推进模式已切换为" + label
+	summary := "Chapter advancement mode switched to: " + label
 	h.mu.Lock()
 	state := h.lifecycle
 	h.mu.Unlock()
 	if mode == domain.ChapterAdvanceAuto && state != lifecycleRunning && state != lifecycleCompleted {
-		summary += "；当前仍暂停，输入继续指令后恢复运行"
+		summary += "; currently paused, enter continue command to resume"
 	}
 	h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Summary: summary, Level: "info"})
 	return nil
@@ -831,13 +836,13 @@ func (h *Host) AdvanceOneChapter() error {
 	running, cocreating, ex := h.lifecycle == lifecycleRunning, h.cocreating, h.exclusive
 	h.mu.Unlock()
 	if running || h.engine.isRunning() {
-		return fmt.Errorf("创作仍在运行或正在完成暂停，请稍后再执行 /next")
+		return fmt.Errorf("writing is currently running or pausing, please retry /next later")
 	}
 	if cocreating {
-		return fmt.Errorf("阶段共创进行中，请先结束共创")
+		return fmt.Errorf("stage co-creation in progress; please finish co-creation first")
 	}
 	if ex != "" {
-		return fmt.Errorf("%s进行中，请先完成后再执行 /next", ex)
+		return fmt.Errorf("%s in progress; please finish it before running /next", ex)
 	}
 	if err := h.requireCleanChapters(); err != nil {
 		return err
@@ -961,7 +966,7 @@ func (h *Host) Close() {
 		}
 		h.closeOutputChannels()
 		if err := h.bookLease.Close(); err != nil {
-			slog.Error("释放小说目录占用失败", "module", "host", "dir", h.cfg.OutputDir, "err", err)
+			slog.Error("Failed to release novel directory lease", "module", "host", "dir", h.cfg.OutputDir, "err", err)
 		}
 		if h.logCleanup != nil {
 			h.logCleanup()
@@ -1152,6 +1157,7 @@ func (h *Host) Snapshot() UISnapshot {
 	modelWindow, _ := h.cfg.ResolveContextWindow(provider, model)
 	thinkingLevel := h.cfg.ResolveReasoningEffort("default")
 	style := h.cfg.Style
+	language := h.cfg.Language
 	h.mu.Unlock()
 
 	// 动态解析当前模型的上下文窗口，/model 或 /config 切换后下一次 Snapshot 自动反映。
@@ -1197,6 +1203,7 @@ func (h *Host) Snapshot() UISnapshot {
 		ModelContextWindow:     modelWindow,
 		ThinkingLevel:          thinkingLevel,
 		Style:                  style,
+		Language:               language,
 		RuntimeState:           string(state),
 		IsRunning:              state == lifecycleRunning,
 		TotalInputTokens:       tokIn,
@@ -1434,7 +1441,7 @@ func (h *Host) SwitchModel(role, provider, model string) error {
 	h.emitEvent(Event{
 		Time:     time.Now(),
 		Category: "SYSTEM",
-		Summary:  fmt.Sprintf("模型已切换：%s → %s/%s", role, provider, model),
+		Summary:  fmt.Sprintf("Model switched: %s → %s/%s", role, provider, model),
 		Level:    "info",
 	})
 	return nil
@@ -1520,12 +1527,12 @@ func (h *Host) SetRoleThinking(role, level string) error {
 	}
 	shown := string(parsed)
 	if shown == "" {
-		shown = "默认(继承)"
+		shown = "default (inherited)"
 	}
 	h.emitEvent(Event{
 		Time:     time.Now(),
 		Category: "SYSTEM",
-		Summary:  fmt.Sprintf("推理强度已切换：%s → %s", logRole, shown),
+		Summary:  fmt.Sprintf("Reasoning effort switched: %s → %s", logRole, shown),
 		Level:    "info",
 	})
 	return nil
@@ -1607,7 +1614,7 @@ func (h *Host) ResumeFromCoCreate(draft string) error {
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Summary: "阶段共创完成，已注入后续方向并恢复创作", Level: "info"})
+	h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Summary: "Stage co-creation completed; direction injected and writing resumed", Level: "info"})
 	return h.Continue(stagePlanPrefix + draft)
 }
 
@@ -1620,7 +1627,7 @@ func (h *Host) CancelCoCreate() {
 	}
 	h.cocreating = false
 	h.mu.Unlock()
-	h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Summary: "已退出阶段共创，创作保持暂停（可在输入框继续）", Level: "info"})
+	h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Summary: "Exited stage co-creation; writing remains paused (enter direction to continue)", Level: "info"})
 }
 
 // ── 工具 ──
@@ -1842,15 +1849,13 @@ func (h *Host) acquireExclusive(action string) error {
 	defer h.mu.Unlock()
 	switch {
 	case h.closing:
-		return fmt.Errorf("Host 正在关闭，不能%s", action)
-	// engine.isRunning() 必查：Abort 先置 lifecycle=paused 再异步等 goroutine 退出，
-	// 该窗口内 lifecycle 已非 running 但引擎仍可能在写 store（与启动门禁同一纪律）。
+		return fmt.Errorf("Host is closing, cannot %s", action)
 	case h.lifecycle == lifecycleRunning || h.engine.isRunning():
-		return fmt.Errorf("创作引擎运行中或正在停止，请稍候再%s", action)
+		return fmt.Errorf("writing engine is running or stopping, please wait before %s", action)
 	case h.cocreating:
-		return fmt.Errorf("阶段共创进行中，请先结束共创后再%s", action)
+		return fmt.Errorf("stage co-creation in progress; please finish co-creation before %s", action)
 	case h.exclusive != "":
-		return fmt.Errorf("%s进行中，请先完成后再%s", h.exclusive, action)
+		return fmt.Errorf("%s in progress; please finish it before %s", h.exclusive, action)
 	}
 	h.exclusive = action
 	return nil

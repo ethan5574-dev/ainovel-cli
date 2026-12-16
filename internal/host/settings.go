@@ -84,6 +84,9 @@ func (h *Host) ConfigureWriting(settings WritingSettings) error {
 	if err := bootstrap.SaveConfig(h.configPath, candidate); err != nil {
 		return err
 	}
+	if candidate.Language != "" {
+		_ = h.store.RunMeta.SetLanguage(candidate.Language)
+	}
 	bundle := assets.Load(candidate.Style, assets.DefaultLoadOptions(candidate.OutputDir))
 	workers, restore, thinking := agents.BuildWorkers(candidate, h.store, h.styleStats, models, bundle, h.usage.Record,
 		func(agent, reason string, count int32) {

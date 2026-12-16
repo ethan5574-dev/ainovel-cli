@@ -33,3 +33,11 @@ This document is a shared "AI-Tone" criteria library used by both the writer and
 
 - **Explaining everything fully**: Spelling out every action and cause-effect, leaving no room for imagination. Modification: Conceal what should be concealed; use blank spaces/gaps to create tension.
 - **Forced sublimation / Theme summarization at endings**: Elevating the end of a chapter to life insights or theme quotes. Modification: Stop on a concrete image, choice, or emotional echo, without summarizing the meaning for the reader.
+
+## 6. Vietnamese Specific AI Clichés & Translation Artifacts
+
+When writing in Vietnamese, strictly avoid the following high-frequency machine translation and AI clichés:
+- **Mechanical buffer words**: Overusing "không khỏi", "bất giác", "chợt nhận ra", "dường như", "thoáng qua một tia...". Replace with direct action ("anh cười", not "anh không khỏi mỉm cười").
+- **Exaggerated translation clichés**: "nhếch mép cười lạnh", "hít một hơi khí lạnh", "trong lòng dâng lên một cỗ...". Use authentic Vietnamese descriptions.
+- **Report-style discourse markers**: "ở một mức độ nào đó", "đáng chú ý là", "không thể không nói". Remove and show through concrete narrative actions.
+- **Symmetrical parallel sentences**: "Không còn X, không còn Y, cũng không còn Z...". Break into concrete actions and natural speech rhythm.

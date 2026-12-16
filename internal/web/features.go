@@ -246,6 +246,77 @@ func (s *Server) handleChapter(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type updateChapterRequest struct {
+	Content string `json:"content"`
+	Commit  bool   `json:"commit"`
+	Sync    bool   `json:"sync"`
+}
+
+func (s *Server) handleUpdateChapter(w http.ResponseWriter, r *http.Request) {
+	rt, ok := s.rt()
+	if !ok {
+		writeSetupRequired(w)
+		return
+	}
+	chapter, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/api/chapters/"))
+	if err != nil || chapter <= 0 {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid chapter number"))
+		return
+	}
+	var req updateChapterRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	st := store.NewStore(rt.Dir())
+	wordCount := domain.WordCount(req.Content)
+
+	existingFinal, _ := st.Drafts.LoadChapterText(chapter)
+	isCompleted, _ := st.Progress.IsChapterCompleted(chapter)
+	status := "draft"
+
+	if existingFinal != "" || isCompleted || req.Commit {
+		if err := st.Drafts.SaveFinalChapter(chapter, req.Content); err != nil {
+			writeError(w, http.StatusInternalServerError, fmt.Errorf("save final chapter: %w", err))
+			return
+		}
+		if isCompleted || existingFinal != "" {
+			if err := st.Progress.UpdateWordCount(chapter, wordCount); err != nil {
+				writeError(w, http.StatusInternalServerError, fmt.Errorf("update word count: %w", err))
+				return
+			}
+		}
+		if !isCompleted && req.Commit {
+			if err := st.Progress.MarkChapterComplete(chapter, wordCount, "", ""); err != nil {
+				writeError(w, http.StatusInternalServerError, fmt.Errorf("mark chapter complete: %w", err))
+				return
+			}
+		}
+		status = "completed"
+	} else {
+		if err := st.Drafts.SaveDraft(chapter, req.Content); err != nil {
+			writeError(w, http.StatusInternalServerError, fmt.Errorf("save draft: %w", err))
+			return
+		}
+	}
+
+	synced := false
+	if req.Sync && status == "completed" {
+		if _, syncErr := rt.SyncChapterRevisions(r.Context()); syncErr == nil {
+			synced = true
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"chapter":   chapter,
+		"status":    status,
+		"wordCount": wordCount,
+		"synced":    synced,
+	})
+}
+
 type exportRequest struct {
 	Format string `json:"format"`
 	From   int    `json:"from"`

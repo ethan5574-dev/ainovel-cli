@@ -22,17 +22,17 @@ import (
 var toolDisplays = map[string]toolDisplay{
 	"draft_chapter": {nakedKey: "content"},
 
-	"plan_chapter":        {header: "✻ 规划"},
-	"edit_chapter":        {header: "✻ 打磨"},
-	"commit_chapter":      {header: "✻ 章节提交"},
-	"save_review":         {header: "✻ 审阅"},
-	"save_arc_summary":    {header: "✻ 弧摘要"},
-	"save_volume_summary": {header: "✻ 卷摘要"},
-	"save_foundation":     {header: "✻ 设定"},
-	"revise_outline":      {header: "✻ 修订大纲"},
-	"read_chapter":        {header: "✻ 读章节"},
-	"check_consistency":   {header: "✻ 一致性检查"},
-	"novel_context":       {header: "✻ 查询上下文"},
+	"plan_chapter":        {header: "✻ Plan"},
+	"edit_chapter":        {header: "✻ Polish"},
+	"commit_chapter":      {header: "✻ Commit Chapter"},
+	"save_review":         {header: "✻ Review"},
+	"save_arc_summary":    {header: "✻ Arc Summary"},
+	"save_volume_summary": {header: "✻ Volume Summary"},
+	"save_foundation":     {header: "✻ Foundation"},
+	"revise_outline":      {header: "✻ Revise Outline"},
+	"read_chapter":        {header: "✻ Read Chapter"},
+	"check_consistency":   {header: "✻ Consistency Check"},
+	"novel_context":       {header: "✻ Query Context"},
 }
 
 type toolDisplay struct {

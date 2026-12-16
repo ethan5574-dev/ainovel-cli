@@ -64,6 +64,7 @@ export interface UISnapshot {
   ModelContextWindow: number
   ThinkingLevel: string
   Style: string
+  Language?: string
   RuntimeState: string // idle / running / pausing / paused / completed
   StatusLabel: string
   Phase: string

@@ -97,6 +97,17 @@ export function getChapter(chapter: number): Promise<ChapterDetail> {
   return request(`/api/chapters/${chapter}`)
 }
 
+export function updateChapter(
+  chapter: number,
+  content: string,
+  options?: { commit?: boolean; sync?: boolean }
+): Promise<{ ok: boolean; chapter: number; status: string; wordCount: number; synced: boolean }> {
+  return request(`/api/chapters/${chapter}`, {
+    method: 'PUT',
+    body: JSON.stringify({ content, commit: options?.commit ?? false, sync: options?.sync ?? false }),
+  })
+}
+
 export function getModelConfiguration(): Promise<ModelConfiguration> {
   return request('/api/config')
 }

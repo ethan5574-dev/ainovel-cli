@@ -65,6 +65,7 @@ func (s *RunMetaStore) Init(style, provider, model string) error {
 			meta.AdvanceMode = existing.AdvanceMode
 			meta.AdvancePermitChapter = existing.AdvancePermitChapter
 			meta.AdvanceHold = existing.AdvanceHold
+			meta.Language = existing.Language
 		}
 		if meta.AdvanceMode == "" {
 			meta.AdvanceMode = domain.ChapterAdvanceAuto
@@ -73,6 +74,21 @@ func (s *RunMetaStore) Init(style, provider, model string) error {
 			return err
 		}
 		return s.saveUnlocked(meta)
+	})
+}
+
+// SetLanguage sets the persistent language in meta/run.json.
+func (s *RunMetaStore) SetLanguage(lang string) error {
+	return s.io.WithWriteLock(func() error {
+		meta, err := s.loadUnlocked()
+		if err != nil {
+			return err
+		}
+		if meta == nil {
+			meta = &domain.RunMeta{}
+		}
+		meta.Language = lang
+		return s.saveUnlocked(*meta)
 	})
 }
 
