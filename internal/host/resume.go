@@ -38,7 +38,7 @@ func runProjectUpgrades(st *storepkg.Store) error {
 				return fmt.Errorf("upgrade project data v%d to v%d: %w", version, next, err)
 			}
 		case storepkg.ChapterRecordProjectFormatVersion:
-			// v3 fills accepted records v2 may have missed; migration preserves existing records unchanged.
+			// v3 fills accepted records v2 may have missed; existing records only restore planted foreshadowing dropped by legacy rewrites.
 			if err := revision.MigrateLegacyBaseline(st); err != nil {
 				return fmt.Errorf("upgrade project data v%d to v%d: %w", version, next, err)
 			}

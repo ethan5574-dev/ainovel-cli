@@ -152,9 +152,15 @@ func (m Model) handleCommandPaletteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool
 		}
 		return m, nil, true
 	case tea.KeyTab:
+		if item, ok := m.selectedCommandItem(); ok && m.commandUnavailable(item.NeedsIdle) != "" {
+			return m, nil, true
+		}
 		m.acceptCommandCompletion()
 		return m, nil, true
 	case tea.KeyEnter:
+		if item, ok := m.selectedCommandItem(); ok && m.commandUnavailable(item.NeedsIdle) != "" {
+			return m, nil, true
+		}
 		item, ok := m.acceptCommandCompletion()
 		if !ok {
 			return m, nil, true
@@ -512,7 +518,8 @@ func (m Model) handleRuntimeMsg(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		}
 		return m, tea.Batch(fetchSnapshot(m.runtime), listenDone(m.runtime)), true
 	case abortResultMsg:
-		if msg.stopped {
+		// Done 可能先于暂停命令回执到达；已经结束时不能重新进入暂停中。
+		if msg.stopped && m.snapshot.IsRunning {
 			m.abortPending = true
 			m.textarea.Placeholder = "Pausing writing..."
 		}
@@ -874,6 +881,12 @@ func (m *Model) applyEvent(ev host.Event) {
 func (m *Model) applyEventProjection(ev host.Event) {
 	if ev.ID != "" {
 		if idx, ok := m.eventIndex[ev.ID]; ok && idx >= 0 && idx < len(m.events) {
+			// 模型响应只在等待时占一行：成功返回后由随后的工具行接续，不留痕迹；失败保留。
+			if ev.Category == "MODEL" && !ev.FinishedAt.IsZero() && !ev.Failed {
+				m.events = slices.Delete(m.events, idx, idx+1)
+				m.rebuildEventIndex()
+				return
+			}
 			existing := &m.events[idx]
 			if !ev.FinishedAt.IsZero() {
 				existing.FinishedAt = ev.FinishedAt

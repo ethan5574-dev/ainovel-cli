@@ -42,6 +42,9 @@ func promptCacheBase(bookDir string) string {
 // network failures can retry safely without replaying tool side effects.
 const subagentMaxRetries = 7
 
+// cacheControlEphemeral is the default TTL tier for explicit cache breakpoints (provider default 5m).
+const cacheControlEphemeral = "ephemeral"
+
 // UsageRecorder is an optional BuildWorkers usage callback with the same signature as OnMessage.
 // Host aggregates one call per agent message. task identifies the spawn session for cache-chain checks.
 // nil disables tracking.
@@ -144,6 +147,7 @@ func BuildWorkers(
 		contextTool,
 		readChapter,
 		tools.NewSaveReviewTool(store),
+		tools.NewSaveReviewCheckTool(store),
 		tools.NewSaveArcSummaryTool(store),
 		tools.NewSaveVolumeSummaryTool(store),
 	}
@@ -192,8 +196,10 @@ func BuildWorkers(
 	}
 
 	// Prompt caching: one base per book, one name per role, and one key per session (#seq is added on spawn).
-	// OpenAI uses prompt_cache_key for routing affinity; Claude uses cache_control rolling breakpoints.
-	// Unsupported providers silently drop the setting through agentcore; there is no toggle.
+	// OpenAI uses prompt_cache_key for routing affinity; Claude uses cache_control rolling breakpoints
+	// (system floor + last message tip). Unsupported providers silently drop it via agentcore.
+	// Workers always preserve caching intent; OpenAI breakpoint compatibility is handled by the actual model client,
+	// avoiding stale startup policies after /model or fallback switches providers.
 	cacheBase := promptCacheBase(store.Dir())
 
 	architectStopGuardFactory := func(_, _ string) agentcore.StopGuard {
@@ -217,7 +223,7 @@ func BuildWorkers(
 		MaxRetries:            subagentMaxRetries,
 		ThinkingLevel:         architectThinking,
 		OnMessage:             onMsg,
-		CacheLastMessage:      "ephemeral",
+		CacheLastMessage:      cacheControlEphemeral,
 		PromptCacheKey:        cacheBase + "-architect_short",
 		ContextManagerFactory: roleContextFactory(architectContextProfile),
 		StopAfterToolResult: func(toolName string, result json.RawMessage) bool {
@@ -235,7 +241,7 @@ func BuildWorkers(
 		MaxRetries:            subagentMaxRetries,
 		ThinkingLevel:         architectThinking,
 		OnMessage:             onMsg,
-		CacheLastMessage:      "ephemeral",
+		CacheLastMessage:      cacheControlEphemeral,
 		PromptCacheKey:        cacheBase + "-architect_long",
 		ContextManagerFactory: roleContextFactory(architectContextProfile),
 		StopAfterToolResult:   architectLongShouldStopAfterToolResult,
@@ -260,7 +266,7 @@ func BuildWorkers(
 		ThinkingLevel:    resolvedRoleThinking(writerModel, cfg, "writer"),
 		StopAfterTools:   []string{"commit_chapter"},
 		OnMessage:        onMsg,
-		CacheLastMessage: "ephemeral",
+		CacheLastMessage: cacheControlEphemeral,
 		PromptCacheKey:   cacheBase + "-writer",
 		StopGuardFactory: func(_, _ string) agentcore.StopGuard {
 			return guard.NewWriterStopGuard(store, onGuardBlock)
@@ -305,14 +311,14 @@ func BuildWorkers(
 		MaxRetries:            subagentMaxRetries,
 		ThinkingLevel:         resolvedRoleThinking(editorModel, cfg, "editor"),
 		OnMessage:             onMsg,
-		CacheLastMessage:      "ephemeral",
+		CacheLastMessage:      cacheControlEphemeral,
 		PromptCacheKey:        cacheBase + "-editor",
 		ContextManagerFactory: roleContextFactory(editorContextProfile),
 		// Stop on a terminal artifact, while still consulting StopGuard (contract test TestContract_
 		// TerminalToolExitConsultsStopGuard). Task-aware NewEditorStopGuard
 		// rejects premature exit after a review when a summary was assigned, so save_review can safely hard-stop.
 		StopAfterToolResult: func(toolName string, _ json.RawMessage) bool {
-			return toolName == "save_review" || toolName == "save_arc_summary" || toolName == "save_volume_summary"
+			return toolName == "save_review" || toolName == "save_review_check" || toolName == "save_arc_summary" || toolName == "save_volume_summary"
 		},
 		StopGuardFactory: func(_, task string) agentcore.StopGuard {
 			return guard.NewEditorStopGuard(store, task, onGuardBlock)

@@ -26,6 +26,7 @@ var toolDisplays = map[string]toolDisplay{
 	"edit_chapter":        {header: "✻ Polish"},
 	"commit_chapter":      {header: "✻ Commit Chapter"},
 	"save_review":         {header: "✻ Review"},
+	"save_review_check":   {header: "✻ Review Check"},
 	"save_arc_summary":    {header: "✻ Arc Summary"},
 	"save_volume_summary": {header: "✻ Volume Summary"},
 	"save_foundation":     {header: "✻ Foundation"},

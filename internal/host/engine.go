@@ -200,6 +200,19 @@ func (e *engine) run(ctx context.Context) {
 				e.pauseWithNotify(notify.KindWorkerFailure, "路由事实读取失败，已暂停: "+err.Error())
 				return
 			}
+			// Rework recheck may already be persisted before the process writes back book completion.
+			// Reuse the tool-side completion check so recovery does not dispatch a model to decide an already-finished finale.
+			if state.Progress != nil && state.Progress.Phase == domain.PhaseWriting &&
+				state.Progress.ReopenedFromComplete && len(state.Progress.PendingRewrites) == 0 {
+				complete, reconcileErr := tools.ReconcileRewrittenBook(e.store, state.Progress)
+				if reconcileErr != nil {
+					e.pauseWithNotify(notify.KindWorkerFailure, "Failed to reconcile rewritten book completion; paused: "+reconcileErr.Error())
+					return
+				}
+				if complete {
+					continue
+				}
+			}
 			// A volume summary may be saved before the process reaches MarkComplete. When aggregates are complete,
 			// reconcile completion from facts before routing, avoiding an erroneous next-volume dispatch for a finale.
 			if state.AggregateRefresh == nil && state.Progress != nil && state.Progress.Layered &&

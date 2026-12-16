@@ -14,6 +14,7 @@ import (
 	"github.com/voocel/ainovel-cli/internal/chapterfacts"
 	"github.com/voocel/ainovel-cli/internal/domain"
 	"github.com/voocel/ainovel-cli/internal/errs"
+	"github.com/voocel/ainovel-cli/internal/flow"
 	"github.com/voocel/ainovel-cli/internal/revision"
 	"github.com/voocel/ainovel-cli/internal/rules"
 	"github.com/voocel/ainovel-cli/internal/store"
@@ -222,6 +223,9 @@ func (t *CommitChapterTool) Execute(_ context.Context, args json.RawMessage) (js
 		content, _, loadErr = t.store.Drafts.LoadChapterContent(a.Chapter)
 		if loadErr != nil {
 			return nil, fmt.Errorf("load chapter content: %w: %w", errs.ErrStoreRead, loadErr)
+		}
+		if content != "" {
+			content = domain.ChapterText(a.Chapter, a.Title, content)
 		}
 	}
 	if content == "" {
@@ -474,6 +478,7 @@ func (t *CommitChapterTool) validateRewriteDraft(chapter int, title string, prog
 	if content == "" {
 		return "", fmt.Errorf("no content found for chapter %d: %w", chapter, errs.ErrToolPrecondition)
 	}
+	content = domain.ChapterText(chapter, title, content)
 	changed, err := t.rewriteChanged(chapter, content, title)
 	if err != nil {
 		return "", err
@@ -494,7 +499,8 @@ func (t *CommitChapterTool) rewriteChanged(chapter int, content, title string) (
 	if err != nil {
 		return false, fmt.Errorf("rewrite: load final chapter: %w: %w", errs.ErrStoreRead, err)
 	}
-	if existingFinal != content {
+	// 只比正文：旧终稿的标题行写法不一，规整格式不算改动。
+	if domain.ChapterBody(existingFinal, title) != domain.ChapterBody(content, title) {
 		return true, nil
 	}
 	summary, err := t.store.Summaries.LoadSummary(chapter)
@@ -525,9 +531,8 @@ func (t *CommitChapterTool) checkRules(text string) []rules.Violation {
 	return append(violations, rules.Check(text, structured)...)
 }
 
-// executeRewriteCommit 处理打磨/重写章节的提交：覆盖终稿与摘要、更新字数、drain 队列。
-// 跳过所有世界状态追加（timeline / foreshadow / relationship / state_changes）与弧边界检测，
-// 这些已在章节原始提交时应用。
+// executeRewriteCommit 按冻结载荷覆盖终稿、接纳记录和章摘要，重建章节级投影并排空队列。
+// 正文变化时先登记复核与聚合失效，再覆盖终稿，沿用 PendingCommit 的崩溃恢复协议。
 func (t *CommitChapterTool) executeRewriteCommit(a commitArgs, progress *domain.Progress, pending domain.PendingCommit, recovering bool) (json.RawMessage, error) {
 	chapter := a.Chapter
 	// 1. 只使用首次提交时冻结的返工正文，崩溃恢复不得采用随后被覆盖的 draft。
@@ -560,15 +565,9 @@ func (t *CommitChapterTool) executeRewriteCommit(a commitArgs, progress *domain.
 		if err != nil {
 			return nil, fmt.Errorf("rewrite: load chapter record: %w: %w", errs.ErrStoreRead, err)
 		}
-		var existingUpdates []domain.ForeshadowUpdate
 		var style domain.StyleDelta
 		if existing != nil {
-			existingUpdates = existing.Facts.ForeshadowUpdates
 			style = existing.StyleDelta
-		}
-		recovered, err := t.restoreRewritePlants(chapter, existingUpdates, &a.ChapterFacts)
-		if err != nil {
-			return nil, err
 		}
 		candidate, err := t.store.ChapterRecords.Prepare(
 			chapter, domain.ChapterOriginGenerated, content, a.ChapterFacts, style,
@@ -600,15 +599,35 @@ func (t *CommitChapterTool) executeRewriteCommit(a commitArgs, progress *domain.
 			return nil, fmt.Errorf("rewrite: chapter-fact chain validation failed; unfrozen without saving rework: %w: %w", errs.ErrToolPrecondition, err)
 		}
 
+		// Register recheck intent before overwriting final prose. On crash replay the original prose may already
+		// be overwritten, while the registration is already persisted; multiple edits under one review collapse
+		// into a single recheck, and title-only edits do not trigger a model check.
+		previous, err := t.store.Drafts.LoadChapterText(chapter)
+		if err != nil {
+			return nil, fmt.Errorf("rewrite: load previous chapter: %w: %w", errs.ErrStoreRead, err)
+		}
+		previousTitle := a.Title
+		if existing != nil {
+			previousTitle = existing.Facts.Title
+		}
+		previousBody := strings.TrimSpace(domain.ChapterBody(domain.NormalizeChapterContent(previous), previousTitle))
+		updatedBody := strings.TrimSpace(domain.ChapterBody(domain.NormalizeChapterContent(content), a.Title))
+		if previousBody != updatedBody {
+			if err := t.store.World.QueueReviewRecheck(chapter); err != nil {
+				return nil, fmt.Errorf("rewrite: queue review recheck: %w: %w", errs.ErrStoreWrite, err)
+			}
+			version := domain.ChapterVersion{Chapter: chapter, Revision: candidate.Revision, ContentSHA256: candidate.ContentSHA256}
+			if err := t.store.InvalidateRewriteAggregates(version); err != nil {
+				return nil, fmt.Errorf("rewrite: invalidate aggregates: %w: %w", errs.ErrStoreWrite, err)
+			}
+		}
+
 		// 4. After validation, replace the authoritative record and final prose; the same frozen payload can replay safely.
 		if err := t.store.Drafts.SaveFinalChapter(chapter, content); err != nil {
 			return nil, fmt.Errorf("rewrite: save final chapter: %w: %w", errs.ErrStoreWrite, err)
 		}
 		if err := t.store.ChapterRecords.Save(*candidate); err != nil {
 			return nil, fmt.Errorf("rewrite: save chapter record: %w: %w", errs.ErrStoreWrite, err)
-		}
-		if len(recovered) > 0 {
-			slog.Warn("Recovered legacy missing plant facts from the foreshadowing ledger", "module", "commit", "chapter", chapter, "foreshadows", recovered)
 		}
 		if err := revision.NewProjector(t.store).Apply(records); err != nil {
 			return nil, fmt.Errorf("rewrite: rebuild chapter projections: %w: %w", errs.ErrStoreWrite, err)
@@ -659,35 +678,11 @@ func (t *CommitChapterTool) executeRewriteCommit(a commitArgs, progress *domain.
 	// 队列清空后再判完结：返工提交不经过主路径 applyCompletion，完结只能在此触发。
 	//   - 分层 + 正向写作：layeredComplete 总判定（收官卷结构写完 / 未宣告走质量级）。
 	//   - 分层 + reopen 返工（ReopenedFromComplete）：返工只改已有章、不增减结构，按结构完整
-	//     即重新完结——若因返工扰动了某条线索就卡在 writing，终卷末会落到越界续写死循环。
+	//     且复核/聚合维护全部完成才重新完结，不因旧长线卡在终卷末越界续写。
 	//   - 非分层：写满 TotalChapters 即完结（返工不增减章数，原本就满）。
-	bookComplete := false
-	if drained && latest != nil {
-		reComplete := false
-		switch {
-		case latest.Layered && latest.ReopenedFromComplete:
-			reComplete, err = layeredStructurallyComplete(t.store, latest)
-		case latest.Layered:
-			reComplete, err = layeredComplete(t.store, latest)
-		default:
-			reComplete = latest.TotalChapters > 0 && len(latest.CompletedChapters) >= latest.TotalChapters
-		}
-		if err != nil {
-			return nil, fmt.Errorf("rewrite: evaluate completion: %w: %w", errs.ErrStoreRead, err)
-		}
-		if reComplete {
-			if err := t.store.Progress.MarkComplete(); err != nil {
-				return nil, fmt.Errorf("rewrite: mark complete: %w: %w", errs.ErrStoreWrite, err)
-			}
-			bookComplete = true
-			p, err := t.store.Progress.Load()
-			if err != nil {
-				return nil, fmt.Errorf("rewrite: reload completed progress: %w: %w", errs.ErrStoreRead, err)
-			}
-			if p != nil {
-				flow = string(p.Flow)
-			}
-		}
+	bookComplete, err := ReconcileRewrittenBook(t.store, latest)
+	if err != nil {
+		return nil, fmt.Errorf("rewrite: reconcile completion: %w", err)
 	}
 
 	// As in the main path, rewrite/polish returns mechanical checks for current prose.
@@ -725,50 +720,6 @@ func (t *CommitChapterTool) executeRewriteCommit(a commitArgs, progress *domain.
 
 	t.refreshStyleStats(chapter, content)
 	return output, nil
-}
-
-// restoreRewritePlants repairs one known legacy corruption: the ledger still contains this chapter's
-// plant, but failed rework replaced its accepted record. The ledger has the full ID, description, and planting chapter,
-// allowing deterministic restoration. Other inconsistencies remain explicit errors without guessed story facts.
-func (t *CommitChapterTool) restoreRewritePlants(chapter int, existing []domain.ForeshadowUpdate, facts *domain.ChapterFacts) ([]string, error) {
-	planted := make(map[string]struct{}, len(existing)+len(facts.ForeshadowUpdates))
-	for _, update := range existing {
-		if update.Action == "plant" {
-			planted[update.ID] = struct{}{}
-		}
-	}
-	for _, update := range facts.ForeshadowUpdates {
-		if update.Action == "plant" {
-			planted[update.ID] = struct{}{}
-		}
-	}
-
-	ledger, err := t.store.World.LoadForeshadowLedger()
-	if err != nil {
-		return nil, fmt.Errorf("rewrite: load foreshadow ledger for recovery: %w: %w", errs.ErrStoreRead, err)
-	}
-	var restored []domain.ForeshadowUpdate
-	var ids []string
-	for _, entry := range ledger {
-		if entry.PlantedAt != chapter {
-			continue
-		}
-		if _, ok := planted[entry.ID]; ok {
-			continue
-		}
-		if strings.TrimSpace(entry.ID) == "" || strings.TrimSpace(entry.Description) == "" {
-			return nil, fmt.Errorf("rewrite: chapter %d ledger lacks a recoverable id or description: %w", chapter, errs.ErrToolConflict)
-		}
-		planted[entry.ID] = struct{}{}
-		restored = append(restored, domain.ForeshadowUpdate{
-			ID: entry.ID, Action: "plant", Description: entry.Description,
-		})
-		ids = append(ids, entry.ID)
-	}
-	if len(restored) > 0 {
-		facts.ForeshadowUpdates = append(restored, facts.ForeshadowUpdates...)
-	}
-	return ids, nil
 }
 
 func (t *CommitChapterTool) refreshStyleStats(chapter int, content string) {
@@ -859,6 +810,13 @@ func (t *CommitChapterTool) applyCompletion(result *domain.CommitResult, progres
 		return false, nil
 	}
 	if progress.TotalChapters > 0 && result.NextChapter > progress.TotalChapters {
+		check, err := t.store.World.LoadPendingReviewRecheck()
+		if err != nil {
+			return false, fmt.Errorf("load review recheck: %w: %w", errs.ErrStoreRead, err)
+		}
+		if check != nil {
+			return false, nil
+		}
 		if err := t.store.Progress.MarkComplete(); err != nil {
 			return false, fmt.Errorf("mark book complete: %w: %w", errs.ErrStoreWrite, err)
 		}
@@ -940,6 +898,13 @@ func finaleWrapped(st *store.Store, progress *domain.Progress) (bool, error) {
 //   - 未宣告 → 质量级 layeredBookComplete，防模型既不收官也不完本时在大纲耗尽处
 //     过早收尾。
 func layeredComplete(st *store.Store, progress *domain.Progress) (bool, error) {
+	state, err := flow.LoadState(st)
+	if err != nil {
+		return false, fmt.Errorf("load completion state: %w", err)
+	}
+	if state.ReviewRecheck != nil || state.AggregateRefresh != nil {
+		return false, nil
+	}
 	volumes, err := st.Outline.LoadLayeredOutline()
 	if err != nil {
 		return false, fmt.Errorf("load layered outline: %w", err)
@@ -952,6 +917,42 @@ func layeredComplete(st *store.Store, progress *domain.Progress) (bool, error) {
 		return finaleWrapped(st, progress)
 	}
 	return layeredBookComplete(st, progress)
+}
+
+// ReconcileRewrittenBook reconciles book completion after rework drains, single recheck finishes, or during Engine recovery.
+// It never completes the book while a recheck or aggregate rebuild is pending; progress must be the current persisted snapshot.
+func ReconcileRewrittenBook(st *store.Store, progress *domain.Progress) (bool, error) {
+	if progress == nil || len(progress.PendingRewrites) > 0 {
+		return false, nil
+	}
+	if progress.Phase == domain.PhaseComplete {
+		return true, nil
+	}
+	state, err := flow.LoadState(st)
+	if err != nil {
+		return false, fmt.Errorf("load completion state: %w: %w", errs.ErrStoreRead, err)
+	}
+	if state.ReviewRecheck != nil || state.AggregateRefresh != nil {
+		return false, nil
+	}
+	complete := false
+	switch {
+	case progress.Layered && progress.ReopenedFromComplete:
+		complete, err = layeredStructurallyComplete(st, progress)
+	case progress.Layered:
+		complete, err = layeredComplete(st, progress)
+	default:
+		complete = progress.TotalChapters > 0 && len(progress.CompletedChapters) >= progress.TotalChapters
+	}
+	if err != nil {
+		return false, fmt.Errorf("evaluate completion: %w: %w", errs.ErrStoreRead, err)
+	}
+	if complete {
+		if err := st.Progress.MarkComplete(); err != nil {
+			return false, fmt.Errorf("mark complete: %w: %w", errs.ErrStoreWrite, err)
+		}
+	}
+	return complete, nil
 }
 
 // ReconcileLayeredCompletion reconciles layered-book completion from persisted facts.
@@ -971,14 +972,7 @@ func ReconcileLayeredCompletion(st *store.Store) (bool, error) {
 	if progress.Phase != domain.PhaseWriting {
 		return false, nil
 	}
-	complete, err := layeredComplete(st, progress)
-	if err != nil || !complete {
-		return complete, err
-	}
-	if err := st.Progress.MarkComplete(); err != nil {
-		return false, fmt.Errorf("mark complete: %w", err)
-	}
-	return true, nil
+	return ReconcileRewrittenBook(st, progress)
 }
 
 // layeredBookComplete 用客观事实判断分层长篇是否真正写完，对照 architect-long.md 完结判定

@@ -130,7 +130,9 @@ func coCreateStream(ctx context.Context, models *bootstrap.ModelSet, sessions *s
 		}
 	}()
 
-	streamCh, err := model.GenerateStream(ctx, msgs, nil, agentcore.WithMaxTokens(2048))
+	// 不另设输出上限：思考 token 与回复共享 max_tokens，收窄会让推理模型把预算耗在
+	// 思考上、回复为空或被截断。
+	streamCh, err := model.GenerateStream(ctx, msgs, nil)
 	if err != nil {
 		return CoCreateReply{}, fmt.Errorf("cocreate generate: %w", err)
 	}
@@ -161,17 +163,7 @@ func coCreateStream(ctx context.Context, models *bootstrap.ModelSet, sessions *s
 		}
 	}
 
-	// Channel fallback: Reasoning models (like R1/GLM-Z1/QwQ) occasionally write the entire answer into
-	// reasoning_content and fail to switch back to the final answer channel, leading to empty raw text but thinking containing
-	// the complete four sections. As observed in meta/sessions/cocreate.jsonl—we directly parse thinking as raw text,
-	// which is handled by the protocol fallback (treating the whole text as reply if no [REPLY] marker is found), ensuring no UI difference.
-	rawText := raw.String()
-	if strings.TrimSpace(rawText) == "" {
-		if t := strings.TrimSpace(thinking.String()); t != "" {
-			rawText = t
-		}
-	}
-	reply, err = parseCoCreateResponse(rawText)
+	reply, err = parseCoCreateResponse(raw.String())
 	return reply, err
 }
 

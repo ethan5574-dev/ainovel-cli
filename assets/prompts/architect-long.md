@@ -172,7 +172,7 @@ Using planning_memory.completion_signals and planning_memory.compass, **write an
 - **Ending prematurely**: Personal growth plus stable conflict is not whole-book completion. Serialized readers may expect new conflict and rolling escalation. Directly satisfy items 2-3 before treating a quiet ending as final.
 - **Padding indefinitely**: Do not invent conflict merely to reach an estimate after the endgame and threads resolve. Announce a dignified final volume. If completion_signals.final_volume exists, it has already been declared; do not repeat or append a normal volume (which cancels final-volume status).
 
-A new volume serves a different function than its predecessor, connects its first arc naturally to the previous ending, and allocates unresolved foreshadowing to arc goals.
+A new volume serves a different function than its predecessor, connects its first arc naturally to the previous ending, and allocates unresolved foreshadowing to arc goals. Incorporate pacing and repetition issues from `planning_memory.previous_review` and their recheck results into the next volume's events and scenes rather than repeatedly packaging "decide next time" as a new volume goal.
 
 ## Arc Expansion Mode
 
@@ -181,6 +181,8 @@ Trigger phrases: "expand arc" / "expand_next_arc".
 1. Read outline, skeleton arc, completed arc/volume summaries, and compass from planning_memory; character snapshots, foreshadowing ledger, and writer_feedback from foundation_memory; and reference_pack.style_rules.
 2. Completed prose/derived facts are reality; the skeleton is a revisable plan. Decide whether its title/goal remains the best continuation given plot, current characters, unresolved clues, and long-term direction. Retain or redesign it; never distort completed events to obey an old plan.
 3. Design detailed chapters for the calibrated goal. Chapter count may differ from estimated_chapters. Maintain pacing and the user's length intentions: shorter chapters carry fewer beats and require more chapters per arc.
+   - Compare the previous arc summary with `planning_memory.previous_review` to specify what new situation, information, relationship, cost, or choice this arc introduces. Do not split already-settled facts across multiple chapters to re-confirm them; if an arc only supports one turn, reduce its chapters instead of rehashing old material to hit scale.
+   - Distinguish permanent world rules from temporary phase strategies: "not yet entered", "not handing it over this time", or "not breaking through yet" are past states, not permanent boundaries forbidding future action. Later choices may change, provided clear motivation, conditions, and costs are arranged so temporary caution does not lock up multiple volumes.
 4. If events changed long-term direction, update_compass first. Then call:
 
    expand_next_arc(title="<calibrated title>", goal="<calibrated goal>", chapters=[...])

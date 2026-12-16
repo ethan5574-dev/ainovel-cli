@@ -472,6 +472,10 @@ Value:
 - It determines the structured novel context truly "fed to the model" in each round.
 - `StoreSummaryCompact` does not call it directly, but reuses the same data sources and assembly logic.
 
+Chapter context in layered books is anchored to the outline position of `chapter=N`, rather than substituting the book-wide `Progress.CurrentVolume/CurrentArc` for the target chapter's position; during post-completion rework, the two usually differ. Character snapshots only use the most recent snapshot from an arc completed before the target chapter, falling back to the initial character settings when no historical snapshot exists. Volume summaries include only volumes preceding the target volume, and arc summaries include only arcs preceding the target arc.
+
+Style rules can only be inherited when their source arc precedes the target arc. Legacy projects only store the latest rule set; if its source belongs to the target arc, a future arc, or an unknown source, it is not used as the current rules—instead, style anchors and dialogue references are extracted from committed prose preceding the target chapter (omitted for the first chapter when no prior prose exists). Compaction summaries and restore packs enforce the same target-chapter boundary; book-wide style statistics remain available for overall drift correction.
+
 ## 8. ContextProfile and MemoryPolicy
 
 Implementation Location:

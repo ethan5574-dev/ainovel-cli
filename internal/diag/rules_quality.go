@@ -7,6 +7,47 @@ import (
 	"strings"
 )
 
+// UnverifiedReviewRevisions surfaces reworked chapters not yet rechecked against original review issues, without auto-dispatching.
+func UnverifiedReviewRevisions(snap *Snapshot) []Finding {
+	var findings []Finding
+	for _, review := range snap.Reviews {
+		chapters := review.UnverifiedChapters()
+		if len(chapters) == 0 {
+			continue
+		}
+		findings = append(findings, Finding{
+			Rule: "UnverifiedReviewRevisions", Category: CatQuality, Severity: SevWarning,
+			Confidence: ConfHigh, AutoLevel: AutoNone, Target: "quality.review",
+			Title:      fmt.Sprintf("Chapter %d review has %d reworked chapter(s) not yet rechecked", review.Chapter, len(chapters)),
+			Evidence:   fmt.Sprintf("Modified chapters: %v; original review conclusions still belong to pre-edit prose", chapters),
+			Suggestion: "Inspect revised_chapters on the original review and the current prose; book completion means writing and summary wrap-up finished, not that these edits were re-accepted. Inspect manually as needed; no automatic review loop is triggered.",
+		})
+	}
+	return findings
+}
+
+// UnresolvedReviewRecheck surfaces issues still present after a single targeted recheck, without dispatching a second rework round.
+func UnresolvedReviewRecheck(snap *Snapshot) []Finding {
+	var findings []Finding
+	for _, r := range snap.Reviews {
+		if r.Recheck == nil || r.Recheck.Result == nil || len(r.Recheck.Result.UnresolvedIssues) == 0 {
+			continue
+		}
+		var evidence []string
+		for _, issue := range r.Recheck.Result.UnresolvedIssues {
+			evidence = append(evidence, fmt.Sprintf("Issue %d: %s", issue.Issue, issue.Evidence))
+		}
+		findings = append(findings, Finding{
+			Rule: "UnresolvedReviewRecheck", Category: CatQuality, Severity: SevWarning,
+			Confidence: ConfHigh, AutoLevel: AutoNone, Target: "quality.review",
+			Title:      fmt.Sprintf("Chapter %d review recheck still has %d unresolved item(s)", r.Chapter, len(evidence)),
+			Evidence:   strings.Join(evidence, "; "),
+			Suggestion: "Inspect recheck.result on the original review and the corresponding prose, then decide on follow-up edits as needed; a single recheck will not automatically loop rework.",
+		})
+	}
+	return findings
+}
+
 // ChronicLowDimension detects if a certain review dimension continues to score low across multiple chapters.
 func ChronicLowDimension(snap *Snapshot) []Finding {
 	if len(snap.Reviews) < 2 {

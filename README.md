@@ -509,7 +509,7 @@ Select any Provider and fill in the proxy address, or use Custom Proxy and speci
 }
 ```
 
-Supported Providers: `openrouter` / `anthropic` / `gemini` / `openai` / `deepseek` / `qwen` / `glm` / `grok` / `ollama` / `bedrock`, and any custom proxy.
+Supported Providers: `openrouter` / `anthropic` / `gemini` / `openai` / `deepseek` / `qwen` / `glm` / `grok` / `mimo` / `ollama` / `bedrock`, and any custom proxy.
 
 If the proxy uses the Anthropic protocol and requires client identification fields, `type` should be set to `anthropic`, `anthropic_beta` should be placed at the top level of `extra`, and HTTP headers like Stainless should be placed under `extra.headers`:
 
@@ -538,7 +538,7 @@ If the proxy uses the Anthropic protocol and requires client identification fiel
 
 About `api_key`:
 
-- Managed services like `openrouter` / `anthropic` / `gemini` / `openai` / `deepseek` / `qwen` / `glm` / `grok` typically require an `api_key`.
+- Managed services like `openrouter` / `anthropic` / `gemini` / `openai` / `deepseek` / `qwen` / `glm` / `grok` / `mimo` typically require an `api_key`.
 - `ollama` and `bedrock` allow omitting the `api_key`.
 - Custom proxies with an explicitly specified `type` allow omitting the `api_key`.
 
