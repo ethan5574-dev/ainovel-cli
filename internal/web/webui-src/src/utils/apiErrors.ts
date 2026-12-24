@@ -19,6 +19,22 @@ const MESSAGES: Record<string, { vi: string; en: string }> = {
     vi: 'Không thể kiểm tra thay đổi chương bên ngoài. Hãy kiểm tra tệp chương rồi thử lại.',
     en: 'Failed to check external chapter edits. Verify the chapter files and retry.',
   },
+  book_changed: {
+    vi: 'Một truyện khác vừa được mở ở tab khác, nên trang này không lưu được nữa. Hãy sao chép phần đang viết dở (nếu có) rồi tải lại trang.',
+    en: 'Another book was opened in a different tab, so this page can no longer save. Copy any unsaved text, then reload.',
+  },
+  book_in_use: {
+    vi: 'Truyện này đang mở ở một cửa sổ ainovel khác. Hãy đóng cửa sổ đó rồi thử lại.',
+    en: 'This book is open in another ainovel window. Close it and retry.',
+  },
+  book_is_open: {
+    vi: 'Truyện này đang mở. Hãy mở truyện khác trước khi bỏ vào thùng rác.',
+    en: 'This book is open. Open another book before moving it to the trash.',
+  },
+  book_not_found: {
+    vi: 'Không tìm thấy truyện này. Có thể thư mục đã bị xoá hoặc đổi tên.',
+    en: 'This book was not found. Its folder may have been deleted or renamed.',
+  },
   engine_running: {
     vi: 'AI đang chạy hoặc đang tạm dừng. Hãy chờ AI dừng hẳn rồi thử lại.',
     en: 'The AI is currently running or stopping. Wait until it stops and retry.',

@@ -23,6 +23,7 @@ go run ./cmd/ainovel-cli web --addr 0.0.0.0:5173
 The local studio supports:
 
 - Starting, pausing, resuming, steering, reviewing, and reopening a novel.
+- A library of books (`/library`): open, start, search, trash and restore. Each book is a folder next to `output/novel` (`output/truyen-2`, ...). One book is open at a time; opening another pauses the AI in the first. Trashed books move to `output/.trash` and are never deleted. The TUI always opens `output/novel`.
 - Guided co-creation for a new book and stage planning for a book in progress.
 - A live manuscript browser with outline, chapter status, summaries, and chapter content.
 - TXT and EPUB downloads, including chapter-range export.

@@ -29,7 +29,8 @@ const defaultAddr = "127.0.0.1:5173"
 
 // Server can start before a runtime exists: on a machine with no saved config,
 // bootstrap.NeedsSetup() is true and there's nothing to build a *host.Host from yet.
-// runtime attaches at most once, when first-run setup completes (see AttachRuntime).
+// runtime attaches when first-run setup completes and is swapped when another book is opened
+// (see AttachRuntime and library.go).
 // Every handler that needs it must go through rt(), not a direct field read.
 type Server struct {
 	runtime atomic.Pointer[host.Host]
@@ -38,6 +39,8 @@ type Server struct {
 	mu      sync.Mutex
 	clients map[chan message]struct{}
 	recent  []message
+
+	libraryMu sync.Mutex // serializes opening, creating, trashing and restoring books
 }
 
 type message struct {
@@ -76,8 +79,8 @@ func NewServer(runtime *host.Host) (*Server, error) {
 	return s, nil
 }
 
-// AttachRuntime wires a runtime into a Server that started unattached. Safe to call at most
-// once per Server (a second call would start a duplicate fanout goroutine).
+// AttachRuntime makes runtime the open book. The fanout of a replaced runtime goes silent at
+// once and ends when that runtime is closed.
 func (s *Server) AttachRuntime(runtime *host.Host) {
 	s.runtime.Store(runtime)
 	go s.fanout(runtime)
@@ -140,6 +143,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/config/test", s.handleTestProvider)
 	mux.HandleFunc("POST /api/config/check", s.handleCheckCurrentModel)
 	mux.HandleFunc("POST /api/config/model", s.handleSwitchModel)
+	mux.HandleFunc("GET /api/library", s.handleLibrary)
+	mux.HandleFunc("POST /api/library/{action}", s.handleLibraryAction)
 	mux.HandleFunc("GET /api/book", s.handleBook)
 	mux.HandleFunc("GET /api/bible", s.handleBible)
 	mux.HandleFunc("GET /api/chapters/", s.handleChapter)
@@ -161,7 +166,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/next", s.handleNext)
 	mux.HandleFunc("POST /api/reopen", s.handleReopen)
 	mux.HandleFunc("POST /api/review", s.handleReview)
-	return withLocalHeaders(mux)
+	return withLocalHeaders(s.guardBook(mux))
 }
 
 func withLocalHeaders(next http.Handler) http.Handler {
@@ -347,6 +352,8 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	client, recent := s.addClient()
 	defer s.removeClient(client)
 
+	// First message: lets a page that reconnects after a switch notice it shows another book.
+	_ = writeSSE(w, message{Event: "book", Data: currentBookID(rt)})
 	_ = writeSSE(w, message{Event: "snapshot", Data: rt.Snapshot()})
 
 	// Durable catch-up. On a fresh connection (afterSeq==0) this backfills the last
@@ -444,6 +451,12 @@ func (s *Server) publish(event string, data any, retain bool) {
 }
 
 func (s *Server) fanout(rt *host.Host) {
+	// Once another book is open, keep draining this one but show nothing of it.
+	publish := func(event string, data any, retain bool) {
+		if s.runtime.Load() == rt {
+			s.publish(event, data, retain)
+		}
+	}
 	events := rt.Events()
 	stream := rt.Stream()
 	ticker := time.NewTicker(1500 * time.Millisecond)
@@ -458,20 +471,20 @@ func (s *Server) fanout(rt *host.Host) {
 			// retain=false: durable-queue replay (handleEvents) now covers reconnect
 			// catch-up for this category, so the in-memory ring buffer no longer needs
 			// to hold it (see eventReplayLimit / replayAfterSeq).
-			s.publish("event", event, false)
-			s.publish("snapshot", rt.Snapshot(), false)
+			publish("event", event, false)
+			publish("snapshot", rt.Snapshot(), false)
 		case delta, ok := <-stream:
 			if !ok {
 				stream = nil
 				continue
 			}
 			if delta == host.StreamClearSentinel {
-				s.publish("clear", true, false)
+				publish("clear", true, false)
 			} else {
-				s.publish("delta", delta, false)
+				publish("delta", delta, false)
 			}
 		case <-ticker.C:
-			s.publish("snapshot", rt.Snapshot(), false)
+			publish("snapshot", rt.Snapshot(), false)
 		}
 	}
 }

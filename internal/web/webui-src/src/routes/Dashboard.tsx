@@ -580,7 +580,17 @@ export function Dashboard() {
           >
             ☰
           </button>
-          <span className="da-brand-mark" aria-hidden="true">A</span>
+          <button
+            type="button"
+            className="da-pill-btn da-library-btn"
+            onClick={() => navigate('/library')}
+            aria-label={t('libTitle')}
+            title={t('libTitle')}
+            data-testid="library-btn"
+          >
+            <span className="da-brand-mark" aria-hidden="true">A</span>
+            <span className="da-library-btn-label">{t('libTitle')}</span>
+          </button>
           <div className="da-book-meta">
             <span className="da-book-title" data-testid="book-title">{bookTitle}</span>
             {hasBook && (

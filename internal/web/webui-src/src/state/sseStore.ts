@@ -15,6 +15,7 @@
 // dedupe key handles that for events with a stable ID (call-correlated DISPATCH/TOOL/DECISION
 // rows); for ID-less rows (SYSTEM/ERROR/...) it falls back to a content key, since those are
 // byte-identical on replay.
+import { confirmPageBook } from '../api/client'
 import type { HostEvent, ImportEvent, UISnapshot } from '../api/types'
 
 export type ConnectionStatus = 'connecting' | 'open' | 'reconnecting' | 'closed'
@@ -92,6 +93,14 @@ export function createSSEStore() {
       status.set(source?.readyState === EventSource.CLOSED ? 'closed' : 'reconnecting')
     }
 
+    // Sent first on every connection. A different book means it was switched in another tab:
+    // stop listening so its data never mixes in, then reload (unsaved edits still get asked about).
+    source.addEventListener('book', (e) => {
+      if (confirmPageBook(JSON.parse((e as MessageEvent).data) as string)) return
+      source?.close()
+      status.set('closed')
+      window.location.assign('/')
+    })
     source.addEventListener('snapshot', (e) => {
       snapshot.set(JSON.parse((e as MessageEvent).data))
     })

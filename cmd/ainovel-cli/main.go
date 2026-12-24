@@ -147,6 +147,7 @@ func runWeb(argv []string) {
 			die("config: %v", err)
 		}
 		cfg.FillDefaults()
+		cfg.OutputDir = web.LastBookDir(cfg.OutputDir)
 		bundle := assets.Load(cfg.Style, assets.DefaultLoadOptions(cfg.OutputDir))
 		runtime, err = host.New(cfg, bundle)
 		if err != nil {

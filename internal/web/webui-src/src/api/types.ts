@@ -485,3 +485,22 @@ export type SSEMessage =
   | { event: 'delta'; data: string }
   | { event: 'clear'; data: boolean }
   | { event: 'import'; data: ImportEvent }
+
+export interface LibraryBook {
+  id: string
+  title: string
+  synopsis: string
+  phase: string
+  completed: number
+  total: number
+  words: number
+  pendingRewrites: number
+  updatedAt: string
+  current: boolean
+  running: boolean
+}
+
+export interface LibrarySnapshot {
+  books: LibraryBook[]
+  trash: LibraryBook[]
+}

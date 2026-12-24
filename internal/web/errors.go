@@ -33,6 +33,8 @@ func classifyErrorCode(err error) string {
 		return "provider_not_configured"
 	case errors.Is(err, host.ErrNotInWritingPhase):
 		return "not_in_writing_phase"
+	case errors.Is(err, host.ErrBookInUse):
+		return "book_in_use"
 	case errors.Is(err, host.ErrHostClosing):
 		return "host_closing"
 	default:

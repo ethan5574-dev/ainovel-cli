@@ -7,6 +7,7 @@ import type {
   CoCreateMessage,
   CoCreateReply,
   DiagnosticReport,
+  LibrarySnapshot,
   ModelConfiguration,
   ModelDraft,
   ProviderPreset,
@@ -33,8 +34,28 @@ export class ApiError extends Error {
   }
 }
 
+const BOOK_HEADER = 'X-Book-Id'
+let pageBookId = ''
+
+// Records which book this page shows. Returns false when the server has another one open.
+export function confirmPageBook(id: string): boolean {
+  if (!pageBookId) pageBookId = id
+  return pageBookId === id
+}
+
+// Every call names the book this page shows, so the server can refuse a stale tab instead of
+// writing into whichever book was opened since.
+async function bookFetch(path: string, init?: RequestInit): Promise<Response> {
+  const headers = new Headers(init?.headers)
+  if (pageBookId) headers.set(BOOK_HEADER, pageBookId)
+  const res = await fetch(path, { ...init, headers })
+  const id = res.headers.get(BOOK_HEADER)
+  if (id) confirmPageBook(id)
+  return res
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
+  const res = await bookFetch(path, {
     ...init,
     headers: { 'Content-Type': 'application/json', ...init?.headers },
   })
@@ -51,6 +72,27 @@ function post<T>(path: string, body?: unknown): Promise<T> {
 
 export function getSnapshot(): Promise<UISnapshot> {
   return request('/api/snapshot')
+}
+
+export function getLibrary(): Promise<LibrarySnapshot> {
+  return request('/api/library')
+}
+
+// pause: the user agreed to pause the AI in the book being left.
+export function openBook(id: string, pause = false): Promise<{ ok: boolean }> {
+  return post('/api/library/open', { id, pause })
+}
+
+export function newBook(pause = false): Promise<{ ok: boolean }> {
+  return post('/api/library/new', { pause })
+}
+
+export function trashBook(id: string): Promise<{ ok: boolean }> {
+  return post('/api/library/trash', { id })
+}
+
+export function restoreBook(id: string): Promise<{ ok: boolean }> {
+  return post('/api/library/restore', { id })
 }
 
 export function getHealth(): Promise<{ ok: boolean; dir: string }> {
@@ -196,7 +238,7 @@ export async function importNovel(
   form.set('guidance', options.guidance)
   form.set('storyResolution', options.storyResolution)
   form.set('continueAfter', String(options.continueAfter))
-  const res = await fetch('/api/import', { method: 'POST', body: form })
+  const res = await bookFetch('/api/import', { method: 'POST', body: form })
   const data = await res.json().catch(() => ({ error: res.statusText }))
   if (!res.ok) throw new ApiError(data?.error || res.statusText, data?.code, res.status)
   return data
@@ -211,7 +253,7 @@ export function resumeImport(options: {
 }
 
 export async function exportNovel(format: 'txt' | 'epub', from = 0, to = 0): Promise<void> {
-  const res = await fetch('/api/export', {
+  const res = await bookFetch('/api/export', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ format, from, to }),
