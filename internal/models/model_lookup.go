@@ -2,6 +2,20 @@ package models
 
 import "strings"
 
+// modelPricingAliases maps vendor model IDs absent from OpenRouter metadata to
+// fallback pricing IDs so cost tracking stays non-zero (marked as estimated).
+var modelPricingAliases = map[string][]string{
+	"deepseek-flash": {"deepseek-v4.1-flash", "deepseek-v4-flash"},
+}
+
+func pricingAliasTargets(modelID string) []string {
+	key := normalizeModelLookupID(modelID)
+	if idx := strings.Index(key, "/"); idx >= 0 {
+		key = key[idx+1:]
+	}
+	return modelPricingAliases[key]
+}
+
 func lookupModelEntry(models []ModelEntry, providerName, modelID string) (ModelEntry, bool) {
 	providerName = strings.ToLower(strings.TrimSpace(providerName))
 	targetID := normalizeModelLookupID(modelID)

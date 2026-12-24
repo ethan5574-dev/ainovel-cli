@@ -58,14 +58,32 @@ func DefaultRegistry() *ModelRegistry {
 //
 // When multiple matches are found, it prioritizes returning the alias without a date suffix (e.g. claude-sonnet-4 over claude-sonnet-4-20250514).
 func (r *ModelRegistry) Resolve(pattern string) (*ModelEntry, bool) {
+	entry, ok, _ := r.ResolveWithMeta(pattern)
+	return entry, ok
+}
+
+// ResolveWithMeta resolves a model entry and reports whether it came from an estimated pricing alias.
+func (r *ModelRegistry) ResolveWithMeta(pattern string) (*ModelEntry, bool, bool) {
 	pattern = strings.TrimSpace(pattern)
 	if pattern == "" {
-		return nil, false
+		return nil, false, false
 	}
 
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
+	if entry, ok := r.resolveDirectLocked(pattern); ok {
+		return entry, true, false
+	}
+	for _, alias := range pricingAliasTargets(pattern) {
+		if entry, ok := r.resolveDirectLocked(alias); ok {
+			return entry, true, true
+		}
+	}
+	return nil, false, false
+}
+
+func (r *ModelRegistry) resolveDirectLocked(pattern string) (*ModelEntry, bool) {
 	if idx := strings.Index(pattern, "/"); idx > 0 {
 		prov := pattern[:idx]
 		modelID := pattern[idx+1:]
