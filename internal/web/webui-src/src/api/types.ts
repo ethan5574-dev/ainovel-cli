@@ -83,6 +83,7 @@ export interface UISnapshot {
   AdvanceHoldReason: string
   RecoveryLabel: string
   IsRunning: boolean
+  ServerStartedAt?: string
   Agents: AgentSnapshot[]
 
   TotalInputTokens: number
@@ -91,6 +92,7 @@ export interface UISnapshot {
   TotalCacheWriteTokens: number
   TotalCostUSD: number
   TotalSavedUSD: number
+  CostEstimated?: boolean
   BudgetLimitUSD: number
 
   OverallCacheCapable: boolean
@@ -210,6 +212,7 @@ export interface ModelDraft {
   api?: string
   baseURL?: string
   models: ModelConfig[]
+  renames?: { from: string; to: string }[]
   apiKeyAction: 'keep' | 'replace' | 'clear'
   apiKey?: string
   testModel?: string
@@ -217,7 +220,10 @@ export interface ModelDraft {
 
 export interface WritingSettings {
   language: string
+  bookLanguage?: string
+  globalLanguage?: string
   style: string
+  styleIsGlobal?: boolean
   styles?: string[]
   contextWindow: number
   reasoningEffort: string
@@ -225,6 +231,14 @@ export interface WritingSettings {
   budget: { book_usd?: number; warn_ratio?: number; hard_stop?: boolean }
   notify: { enabled?: boolean; command?: string; events?: string[] }
   disableUpdateCheck: boolean
+}
+
+export interface ApplySettingsResult {
+  settings: WritingSettings
+  config: ModelConfiguration
+  advanceMode: string
+  bookLanguage: string
+  globalLanguage: string
 }
 
 export interface ChapterListItem {
@@ -238,11 +252,202 @@ export interface ChapterListItem {
   arc?: number
 }
 
+export interface ArcItem {
+  index: number
+  title: string
+  goal?: string
+  summary?: string
+  startChapter: number
+  endChapter: number
+  expanded: boolean
+  estimatedChapters?: number
+}
+
+export interface VolumeItem {
+  index: number
+  title: string
+  theme?: string
+  final?: boolean
+  summary?: string
+  arcs: ArcItem[]
+}
+
 export interface BookSnapshot {
   name: string
   premise: string
   phase: string
   chapters: ChapterListItem[]
+  volumes?: VolumeItem[]
+  unsyncedChapters: number[]
+  revisionError?: string
+}
+
+export interface UpdateChapterResult {
+  ok: boolean
+  chapter: number
+  status: string
+  wordCount: number
+  synced: boolean
+  syncError?: string
+}
+
+export interface Character {
+  name: string
+  aliases?: string[]
+  role: string
+  description: string
+  arc: string
+  traits: string[]
+  tier?: string
+}
+
+export interface CharacterSnapshot {
+  volume: number
+  arc: number
+  name: string
+  status: string
+  power?: string
+  motivation: string
+  relations?: string
+}
+
+export interface WorldRule {
+  category: string
+  rule: string
+  boundary: string
+}
+
+export interface StoryCompass {
+  ending_direction: string
+  open_threads?: string[]
+  estimated_scale?: string
+  last_updated?: number
+}
+
+export interface ForeshadowEntry {
+  id: string
+  description: string
+  planted_at: number
+  status: 'planted' | 'advanced' | 'resolved' | string
+  resolved_at?: number
+}
+
+export interface TimelineEvent {
+  chapter: number
+  time: string
+  event: string
+  characters?: string[]
+}
+
+export interface RelationshipEntry {
+  character_a: string
+  character_b: string
+  relation: string
+  chapter: number
+}
+
+export interface StateChange {
+  chapter: number
+  entity: string
+  field: string
+  old_value?: string
+  new_value: string
+  reason?: string
+}
+
+export interface ConsistencyIssue {
+  type: string
+  severity: 'critical' | 'error' | 'warning' | string
+  description: string
+  evidence?: string
+  suggestion?: string
+  chapters?: number[]
+  requires_change: boolean
+}
+
+export interface DimensionScore {
+  dimension: string
+  score: number
+  verdict?: string
+  comment?: string
+}
+
+export interface ReviewRecheck {
+  chapters: number[]
+  result?: {
+    summary: string
+    unresolved_issues?: { issue: number; evidence: string }[]
+  }
+}
+
+export interface ReviewEntry {
+  chapter: number
+  scope: 'chapter' | 'global' | 'arc' | string
+  issues: ConsistencyIssue[]
+  dimensions?: DimensionScore[]
+  contract_status?: string
+  contract_misses?: string[]
+  contract_notes?: string
+  verdict: 'accept' | 'polish' | 'rewrite' | string
+  summary: string
+  affected_chapters?: number[]
+  recheck?: ReviewRecheck
+}
+
+export interface WritingStyleRules {
+  volume: number
+  arc: number
+  prose: string[]
+  dialogue: { name: string; rules: string[] }[]
+  taboos: string[]
+  updated_at: string
+}
+
+export interface StoryBibleSnapshot {
+  premise: string
+  compass?: StoryCompass | null
+  characters: Character[]
+  snapshots: CharacterSnapshot[]
+  worldRules: WorldRule[]
+  foreshadow: ForeshadowEntry[]
+  timeline: TimelineEvent[]
+  relationships: RelationshipEntry[]
+  stateChanges: StateChange[]
+  reviews: ReviewEntry[]
+  styleRules?: WritingStyleRules | null
+}
+
+export interface DiagnosticStats {
+  CompletedChapters: number
+  TotalChapters: number
+  TotalWords: number
+  AvgWordsPerCh: number
+  Phase: string
+  Flow: string
+  PlanningTier: string
+  ReviewCount: number
+  RewriteCount: number
+  AvgReviewScore: number
+  ForeshadowOpen: number
+  ForeshadowStale: number
+}
+
+export interface DiagnosticFinding {
+  Rule: string
+  Category: string
+  Severity: string
+  Confidence: string
+  AutoLevel: string
+  Target: string
+  Title: string
+  Evidence: string
+  Suggestion: string
+}
+
+export interface DiagnosticReport {
+  Stats: DiagnosticStats
+  Findings: DiagnosticFinding[]
+  Actions?: { SourceRule: string; Kind: string; Severity: string; Summary: string; Message: string }[]
 }
 
 export interface ChapterDetail {

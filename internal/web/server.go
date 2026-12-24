@@ -90,7 +90,7 @@ func (s *Server) rt() (*host.Host, bool) {
 }
 
 func writeSetupRequired(w http.ResponseWriter) {
-	writeError(w, http.StatusServiceUnavailable, fmt.Errorf("setup required: complete first-run configuration before using this endpoint"))
+	writeErrorCode(w, http.StatusServiceUnavailable, "setup_required", fmt.Errorf("setup required: complete first-run configuration before using this endpoint"))
 }
 
 func Run(runtime *host.Host, addr string) error {
@@ -132,13 +132,16 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/config", s.handleConfig)
 	mux.HandleFunc("GET /api/settings", s.handleWritingSettings)
 	mux.HandleFunc("POST /api/settings", s.handleWritingSettings)
+	mux.HandleFunc("POST /api/settings/apply", s.handleApplySettings)
 	mux.HandleFunc("POST /api/simulation", s.handleSimulation)
 	mux.HandleFunc("GET /api/diagnostics", s.handleDiagnostics)
 	mux.HandleFunc("POST /api/revisions/sync", s.handleSyncRevisions)
 	mux.HandleFunc("POST /api/config/provider", s.handleConfigureProvider)
 	mux.HandleFunc("POST /api/config/test", s.handleTestProvider)
+	mux.HandleFunc("POST /api/config/check", s.handleCheckCurrentModel)
 	mux.HandleFunc("POST /api/config/model", s.handleSwitchModel)
 	mux.HandleFunc("GET /api/book", s.handleBook)
+	mux.HandleFunc("GET /api/bible", s.handleBible)
 	mux.HandleFunc("GET /api/chapters/", s.handleChapter)
 	mux.HandleFunc("PUT /api/chapters/", s.handleUpdateChapter)
 	mux.HandleFunc("POST /api/chapters/", s.handleUpdateChapter)
@@ -260,7 +263,7 @@ type setupCompleteRequest struct {
 // next `ainovel-cli` (TUI) launch to trip over.
 func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.rt(); ok {
-		writeError(w, http.StatusConflict, fmt.Errorf("setup already completed"))
+		writeErrorCode(w, http.StatusConflict, "setup_already_completed", fmt.Errorf("setup already completed"))
 		return
 	}
 	var req setupCompleteRequest
@@ -271,7 +274,7 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 	provider := strings.TrimSpace(req.Provider)
 	model := strings.TrimSpace(req.Model)
 	if provider == "" || model == "" {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("provider and model are required"))
+		writeErrorCode(w, http.StatusBadRequest, "provider_not_configured", fmt.Errorf("provider and model are required"))
 		return
 	}
 	cfg := bootstrap.Config{
@@ -486,7 +489,7 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 	}
 	text := strings.TrimSpace(req.Prompt)
 	if text == "" {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("prompt is required"))
+		writeErrorCode(w, http.StatusBadRequest, "prompt_required", fmt.Errorf("prompt is required"))
 		return
 	}
 	if err := rt.PrepareUserRules(text); err != nil {
@@ -532,18 +535,39 @@ func (s *Server) handleContinue(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
 }
 
+type steerRequest struct {
+	Text              string `json:"text"`
+	StopAfterRevision bool   `json:"stopAfterRevision,omitempty"`
+}
+
 func (s *Server) handleSteer(w http.ResponseWriter, r *http.Request) {
 	rt, ok := s.rt()
 	if !ok {
 		writeSetupRequired(w)
 		return
 	}
-	text, err := readRequestText(r)
-	if err != nil {
+	var req steerRequest
+	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	if err := rt.Steer(text); err != nil {
+	text := strings.TrimSpace(req.Text)
+	if text == "" {
+		writeErrorCode(w, http.StatusBadRequest, "text_required", fmt.Errorf("text is required"))
+		return
+	}
+	if !rt.Snapshot().IsRunning {
+		changed, err := rt.CheckChapterRevisions()
+		if err != nil {
+			writeErrorCode(w, http.StatusConflict, "revision_check_failed", fmt.Errorf("check external chapter revisions: %w", err))
+			return
+		}
+		if len(changed) > 0 {
+			writeErrorCode(w, http.StatusConflict, "unsynced_chapters", fmt.Errorf("external chapter edits detected: %v; run /sync first", changed))
+			return
+		}
+	}
+	if err := rt.SteerWithOptions(text, host.SteerOptions{StopAfterRevision: req.StopAfterRevision}); err != nil {
 		writeError(w, http.StatusConflict, err)
 		return
 	}
@@ -557,7 +581,7 @@ func (s *Server) handleAbort(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	if !rt.Abort() {
-		writeError(w, http.StatusConflict, fmt.Errorf("nothing is currently running"))
+		writeErrorCode(w, http.StatusConflict, "nothing_running", fmt.Errorf("nothing is currently running"))
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
@@ -614,7 +638,7 @@ func (s *Server) handleReview(w http.ResponseWriter, r *http.Request) {
 	case "review":
 		mode = domain.ChapterAdvanceReview
 	default:
-		writeError(w, http.StatusBadRequest, fmt.Errorf("mode must be auto or review"))
+		writeErrorCode(w, http.StatusBadRequest, "invalid_mode", fmt.Errorf("mode must be auto or review"))
 		return
 	}
 	if err := rt.SetAdvanceMode(mode); err != nil {
@@ -667,8 +691,4 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
-}
-
-func writeError(w http.ResponseWriter, status int, err error) {
-	writeJSON(w, status, map[string]any{"ok": false, "error": err.Error()})
 }

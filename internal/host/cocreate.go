@@ -126,7 +126,7 @@ func coCreateStream(ctx context.Context, models *bootstrap.ModelSet, sessions *s
 			ParsedSugs:   reply.Suggestions,
 			Error:        errString(err),
 		}); logErr != nil {
-			slog.Warn("共创会话日志落盘失败", "module", "cocreate", "err", logErr)
+			slog.Warn("Failed to persist co-create session log", "module", "cocreate", "err", logErr)
 		}
 	}()
 

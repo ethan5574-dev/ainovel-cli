@@ -1,20 +1,37 @@
 // Typed REST client for the endpoints internal/web/server.go exposes today.
 // New endpoints land here as later phases add them (see the plan's API surface table).
 import type {
+  ApplySettingsResult,
   BookSnapshot,
   ChapterDetail,
   CoCreateMessage,
   CoCreateReply,
+  DiagnosticReport,
   ModelConfiguration,
   ModelDraft,
   ProviderPreset,
   SetupCompleteRequest,
   SetupProtocolType,
+  StoryBibleSnapshot,
   UISnapshot,
+  UpdateChapterResult,
   WritingSettings,
 } from './types'
 
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  code?: string
+  status?: number
+  section?: string
+  field?: string
+  constructor(message: string, code?: string, status?: number, section?: string, field?: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.code = code
+    this.status = status
+    this.section = section
+    this.field = field
+  }
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
@@ -23,7 +40,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   })
   const data = await res.json().catch(() => ({ error: res.statusText }))
   if (!res.ok) {
-    throw new ApiError(data?.error || res.statusText)
+    throw new ApiError(data?.error || res.statusText, data?.code, res.status, data?.section, data?.field)
   }
   return data as T
 }
@@ -52,8 +69,11 @@ export function continueIdle(text: string): Promise<{ ok: boolean }> {
   return post('/api/continue', { text })
 }
 
-export function steer(text: string): Promise<{ ok: boolean }> {
-  return post('/api/steer', { text })
+export function steer(text: string, options?: { stopAfterRevision?: boolean }): Promise<{ ok: boolean }> {
+  return post('/api/steer', {
+    text,
+    stopAfterRevision: Boolean(options?.stopAfterRevision),
+  })
 }
 
 export function abort(): Promise<{ ok: boolean }> {
@@ -90,6 +110,23 @@ export function getBook(): Promise<BookSnapshot> {
   return request<BookSnapshot>('/api/book').then((book) => ({
     ...book,
     chapters: Array.isArray(book.chapters) ? book.chapters : [],
+    volumes: Array.isArray(book.volumes) ? book.volumes : undefined,
+    unsyncedChapters: Array.isArray(book.unsyncedChapters) ? book.unsyncedChapters : [],
+    revisionError: book.revisionError || undefined,
+  }))
+}
+
+export function getBible(): Promise<StoryBibleSnapshot> {
+  return request<StoryBibleSnapshot>('/api/bible').then((bible) => ({
+    ...bible,
+    characters: Array.isArray(bible.characters) ? bible.characters : [],
+    snapshots: Array.isArray(bible.snapshots) ? bible.snapshots : [],
+    worldRules: Array.isArray(bible.worldRules) ? bible.worldRules : [],
+    foreshadow: Array.isArray(bible.foreshadow) ? bible.foreshadow : [],
+    timeline: Array.isArray(bible.timeline) ? bible.timeline : [],
+    relationships: Array.isArray(bible.relationships) ? bible.relationships : [],
+    stateChanges: Array.isArray(bible.stateChanges) ? bible.stateChanges : [],
+    reviews: Array.isArray(bible.reviews) ? bible.reviews : [],
   }))
 }
 
@@ -100,11 +137,16 @@ export function getChapter(chapter: number): Promise<ChapterDetail> {
 export function updateChapter(
   chapter: number,
   content: string,
-  options?: { commit?: boolean; sync?: boolean }
-): Promise<{ ok: boolean; chapter: number; status: string; wordCount: number; synced: boolean }> {
+  options?: { title?: string; commit?: boolean; sync?: boolean }
+): Promise<UpdateChapterResult> {
   return request(`/api/chapters/${chapter}`, {
     method: 'PUT',
-    body: JSON.stringify({ content, commit: options?.commit ?? false, sync: options?.sync ?? false }),
+    body: JSON.stringify({
+      title: options?.title,
+      content,
+      commit: options?.commit ?? false,
+      sync: options?.sync ?? false,
+    }),
   })
 }
 
@@ -114,8 +156,9 @@ export function getModelConfiguration(): Promise<ModelConfiguration> {
 
 export function getWritingSettings(): Promise<WritingSettings> { return request('/api/settings') }
 export function saveWritingSettings(settings: WritingSettings): Promise<WritingSettings> { return post('/api/settings', settings) }
+export function applySettings(payload: Record<string, unknown>): Promise<ApplySettingsResult> { return post('/api/settings/apply', payload) }
 export function simulate(): Promise<{ ok: boolean }> { return post('/api/simulation') }
-export function diagnostics(): Promise<unknown> { return request('/api/diagnostics') }
+export function diagnostics(): Promise<DiagnosticReport> { return request('/api/diagnostics') }
 export function syncRevisions(): Promise<unknown> { return post('/api/revisions/sync') }
 
 export function configureProvider(draft: ModelDraft): Promise<ModelConfiguration> {
@@ -124,6 +167,19 @@ export function configureProvider(draft: ModelDraft): Promise<ModelConfiguration
 
 export function testProvider(draft: ModelDraft): Promise<{ ok: boolean }> {
   return post('/api/config/test', draft)
+}
+
+export interface ModelCheckResult {
+  ok: boolean
+  configuredProvider: string
+  configuredModel: string
+  actualModel?: string
+  redirected: boolean
+  pricingEstimated: boolean
+}
+
+export function checkCurrentModel(): Promise<ModelCheckResult> {
+  return post('/api/config/check')
 }
 
 export function switchModel(provider: string, model: string, role = 'default'): Promise<ModelConfiguration> {
@@ -142,7 +198,7 @@ export async function importNovel(
   form.set('continueAfter', String(options.continueAfter))
   const res = await fetch('/api/import', { method: 'POST', body: form })
   const data = await res.json().catch(() => ({ error: res.statusText }))
-  if (!res.ok) throw new ApiError(data?.error || res.statusText)
+  if (!res.ok) throw new ApiError(data?.error || res.statusText, data?.code, res.status)
   return data
 }
 
@@ -162,7 +218,7 @@ export async function exportNovel(format: 'txt' | 'epub', from = 0, to = 0): Pro
   })
   if (!res.ok) {
     const data = await res.json().catch(() => ({ error: res.statusText }))
-    throw new ApiError(data?.error || res.statusText)
+    throw new ApiError(data?.error || res.statusText, data?.code, res.status)
   }
   const blob = await res.blob()
   const disposition = res.headers.get('Content-Disposition') || ''

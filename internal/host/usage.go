@@ -191,13 +191,13 @@ func (t *UsageTracker) noteCacheBreak(role, task string, u agentcore.Usage) {
 		return
 	}
 	gap := now.Sub(prevAt).Round(time.Second)
-	hint := "疑似服务端逐出/路由漂移（中转站轮询上游是常见原因）"
+	hint := "suspected server-side eviction or routing drift (common with multi-upstream relays)"
 	if gap > time.Hour {
-		hint = "疑似 1h TTL 过期"
+		hint = "suspected 1h TTL expiration"
 	} else if gap > 5*time.Minute {
-		hint = "疑似 5m TTL 过期"
+		hint = "suspected 5m TTL expiration"
 	}
-	slog.Warn("缓存链断裂：前缀未缩短而命中骤降",
+	slog.Warn("Cache chain broken: hit rate dropped without prefix shrinkage",
 		"module", "usage", "role", role,
 		"cache_read", fmt.Sprintf("%d→%d", prevRead, u.CacheRead),
 		"prefix", fmt.Sprintf("%d→%d", prevPrefix, prefix),
@@ -221,7 +221,7 @@ func (t *UsageTracker) flagMissingUsage(agentName string) {
 	t.loggedMissingUsage = true
 	t.mu.Unlock()
 	if shouldLog {
-		slog.Warn("LLM 响应未携带 usage 数据，缓存/成本面板将无累计——通常是上游 streaming 未按 OpenAI include_usage 协议发 final usage chunk",
+		slog.Warn("LLM response omitted usage data; cache/cost panels will stay empty (upstream streaming may not send the final usage chunk per OpenAI include_usage)",
 			"module", "usage", "agent", agentName)
 		if t.onMissingUsage != nil {
 			t.onMissingUsage()
@@ -529,7 +529,7 @@ func (t *UsageTracker) autoSaveLoop(ctx context.Context) {
 	var pending bool
 	flush := func() {
 		if err := t.SaveNow(); err != nil {
-			slog.Warn("usage 落盘失败", "module", "usage", "err", err)
+			slog.Warn("Failed to persist usage stats", "module", "usage", "err", err)
 		}
 		pending = false
 	}
@@ -709,7 +709,7 @@ func (t *UsageTracker) PerModel() []AgentUsage {
 //
 // modelName 优先用调用方传入的（replay 时来自 session jsonl 的 _meta.model）。
 func (t *UsageTracker) resolveCost(modelName string, u agentcore.Usage) (cost, saved float64, capable bool) {
-	if entry, ok := models.DefaultRegistry().Resolve(modelName); ok {
+	if entry, ok, _ := models.DefaultRegistry().ResolveWithMeta(modelName); ok {
 		c := computeCost(u, *entry)
 		s := computeSaved(u, *entry)
 		canCache := entry.CacheReadCostPer1M > 0

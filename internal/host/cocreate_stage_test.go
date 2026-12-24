@@ -274,8 +274,8 @@ func TestStartPreparedRefusesUnfinishedImportFirst(t *testing.T) {
 	h.store = st
 
 	err := h.StartPrepared("写个新故事")
-	if err == nil || !strings.Contains(err.Error(), "导入") {
-		t.Fatalf("应报未完成导入，得 %v", err)
+	if err == nil || !strings.Contains(err.Error(), "an external novel import is unfinished") {
+		t.Fatalf("expected unfinished import error, got %v", err)
 	}
 	if progress, err := st.Progress.Load(); err != nil || progress != nil {
 		t.Fatalf("被拒前不应初始化进度：progress=%+v err=%v", progress, err)

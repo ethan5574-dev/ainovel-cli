@@ -111,13 +111,12 @@ func TestInterventionStopsWhenPersistenceFails(t *testing.T) {
 	}
 	h := &Host{store: st, events: make(chan Event, 4)}
 	err := h.doIntervention("修改主角性格", false)
-	if err == nil || !strings.Contains(err.Error(), "持久化失败") {
+	if err == nil || !strings.Contains(err.Error(), "failed to persist intervention") {
 		t.Fatalf("expected persistence error, got %v", err)
 	}
-	// 公共 Steer 必须等待异步任务并把同一业务错误返回给 TUI；不能只表示 goroutine
-	// 启动成功，否则界面永远收不到真实失败。
+	// Public Steer must wait for the async task and return the same error to the caller.
 	err = h.Steer("修改主角性格")
-	if err == nil || !strings.Contains(err.Error(), "持久化失败") {
+	if err == nil || !strings.Contains(err.Error(), "failed to persist intervention") {
 		t.Fatalf("Steer should return persistence error, got %v", err)
 	}
 }

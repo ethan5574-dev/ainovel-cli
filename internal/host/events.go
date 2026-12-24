@@ -74,6 +74,7 @@ type UISnapshot struct {
 	AdvanceHoldReason    string
 	RecoveryLabel        string
 	IsRunning            bool
+	ServerStartedAt      string `json:",omitempty"`
 	Agents               []AgentSnapshot
 
 	// 累计用量（整个会话，跨所有 agent 与模型切换）
@@ -83,6 +84,7 @@ type UISnapshot struct {
 	TotalCacheWriteTokens int
 	TotalCostUSD          float64
 	TotalSavedUSD         float64 // 因 CacheRead 命中省下的美元（相对全按非缓存输入价计费）
+	CostEstimated         bool    `json:",omitempty"`
 	BudgetLimitUSD        float64 // 预算上限（config budget.book_usd）；0 = 未启用
 
 	// 缓存诊断

@@ -9,6 +9,7 @@ import (
 
 	"github.com/voocel/agentcore"
 	"github.com/voocel/ainovel-cli/internal/bootstrap"
+	modelreg "github.com/voocel/ainovel-cli/internal/models"
 )
 
 type APIKeyAction string
@@ -90,7 +91,10 @@ func MaskAPIKey(value string) string {
 func (h *Host) ModelConfiguration() ModelConfigurationSnapshot {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.modelConfigurationUnlocked()
+}
 
+func (h *Host) modelConfigurationUnlocked() ModelConfigurationSnapshot {
 	providers := make([]ProviderSnapshot, 0, len(h.cfg.Providers))
 	for name, pc := range h.cfg.Providers {
 		providers = append(providers, ProviderSnapshot{
@@ -162,10 +166,10 @@ func (h *Host) prepareProviderDraftLocked(draft ModelConfigurationDraft) (prepar
 	draft.BaseURL = strings.TrimSpace(draft.BaseURL)
 	draft.APIKey = strings.TrimSpace(draft.APIKey)
 	if draft.Provider == "" {
-		return preparedProviderDraft{}, fmt.Errorf("provider 不能为空")
+		return preparedProviderDraft{}, fmt.Errorf("provider cannot be empty: %w", ErrProviderNotConfigured)
 	}
 	if len(draft.Models) == 0 {
-		return preparedProviderDraft{}, fmt.Errorf("请至少配置一个模型")
+		return preparedProviderDraft{}, fmt.Errorf("configure at least one model: %w", ErrProviderNotConfigured)
 	}
 
 	candidate := bootstrap.CloneConfig(h.cfg)
@@ -179,13 +183,13 @@ func (h *Host) prepareProviderDraftLocked(draft ModelConfigurationDraft) (prepar
 	for _, model := range draft.Models {
 		model.Name = strings.TrimSpace(model.Name)
 		if model.Name == "" {
-			return preparedProviderDraft{}, fmt.Errorf("模型名称不能为空")
+			return preparedProviderDraft{}, fmt.Errorf("model name cannot be empty: %w", ErrProviderNotConfigured)
 		}
 		if model.ContextWindow < 0 {
-			return preparedProviderDraft{}, fmt.Errorf("模型 %q 的上下文窗口不能为负数", model.Name)
+			return preparedProviderDraft{}, fmt.Errorf("model %q context window cannot be negative", model.Name)
 		}
 		if seen[model.Name] {
-			return preparedProviderDraft{}, fmt.Errorf("模型 %q 重复", model.Name)
+			return preparedProviderDraft{}, fmt.Errorf("duplicate model %q", model.Name)
 		}
 		seen[model.Name] = true
 		configuredModels = append(configuredModels, model)
@@ -200,10 +204,10 @@ func (h *Host) prepareProviderDraftLocked(draft ModelConfigurationDraft) (prepar
 	case APIKeyClear:
 		pc.APIKey = ""
 	default:
-		return preparedProviderDraft{}, fmt.Errorf("未知 API Key 操作 %q", draft.APIKeyAction)
+		return preparedProviderDraft{}, fmt.Errorf("unknown API key action %q", draft.APIKeyAction)
 	}
 	if pc.RequiresAPIKey(draft.Provider) && pc.APIKey == "" {
-		return preparedProviderDraft{}, fmt.Errorf("Provider %q 必须配置 API Key", draft.Provider)
+		return preparedProviderDraft{}, fmt.Errorf("provider %q requires an API key: %w", draft.Provider, ErrProviderNotConfigured)
 	}
 
 	if candidate.Providers == nil {
@@ -245,7 +249,7 @@ func (h *Host) ConfigureModels(draft ModelConfigurationDraft) error {
 			continue
 		}
 		if refs := h.modelReferencesLocked(draft.Provider, old.Name); len(refs) > 0 {
-			return fmt.Errorf("模型 %q 仍被 %s 引用，请先在 /model 切换后再删除", old.Name, strings.Join(refs, "、"))
+			return fmt.Errorf("model %q is still referenced by %s; switch it in /model before deleting", old.Name, strings.Join(refs, ", "))
 		}
 	}
 
@@ -255,24 +259,22 @@ func (h *Host) ConfigureModels(draft ModelConfigurationDraft) error {
 	}
 	prepared, err := bootstrap.NewModelSet(candidate)
 	if err != nil {
-		return fmt.Errorf("创建模型客户端失败: %w", err)
+		return fmt.Errorf("failed to create model client: %w", err)
 	}
 
 	if h.configPath == "" {
-		return fmt.Errorf("无法定位配置文件路径")
+		return fmt.Errorf("cannot locate config file path")
 	}
 	if err := h.saveModelConfigurationLocked(candidate, draft.Provider, pc, len(renames) > 0); err != nil {
-		return fmt.Errorf("保存配置失败: %w", err)
+		return fmt.Errorf("failed to save config: %w", err)
 	}
 
 	h.models.ApplyPrepared(prepared)
 	h.cfg = candidate
-	// 模型客户端被重建后重新下发推理强度：applyThinkingLocked 按各角色的新模型能力钳制生效值，
-	// 存储的强度意图保持不变。
 	h.applyThinkingLocked("default")
-	summary := fmt.Sprintf("Provider 配置已保存：%s → %s", draft.Provider, h.configPath)
+	summary := fmt.Sprintf("Provider configuration saved: %s → %s", draft.Provider, h.configPath)
 	if draft.Provider != h.cfg.Provider {
-		summary += "；使用 /model 切换"
+		summary += "; use /model to switch"
 	}
 	h.emitEvent(Event{
 		Time: time.Now(), Category: "SYSTEM", Level: "info",
@@ -296,22 +298,22 @@ func validateModelRenames(requested []ModelRename, oldModels, newModels []bootst
 		from := strings.TrimSpace(rename.From)
 		to := strings.TrimSpace(rename.To)
 		if from == "" || to == "" {
-			return nil, fmt.Errorf("模型重命名的原名称和新名称不能为空")
+			return nil, fmt.Errorf("model rename requires non-empty old and new names")
 		}
 		if from == to {
 			continue
 		}
 		if !oldNames[from] {
-			return nil, fmt.Errorf("无法重命名不存在的模型 %q", from)
+			return nil, fmt.Errorf("cannot rename nonexistent model %q", from)
 		}
 		if !newNames[to] {
-			return nil, fmt.Errorf("重命名目标模型 %q 不在当前模型列表中", to)
+			return nil, fmt.Errorf("rename target model %q is not in the current model list", to)
 		}
 		if _, exists := renames[from]; exists {
-			return nil, fmt.Errorf("模型 %q 被重复重命名", from)
+			return nil, fmt.Errorf("model %q is renamed more than once", from)
 		}
 		if targets[to] {
-			return nil, fmt.Errorf("多个模型不能同时重命名为 %q", to)
+			return nil, fmt.Errorf("multiple models cannot be renamed to %q", to)
 		}
 		renames[from] = to
 		targets[to] = true
@@ -356,7 +358,9 @@ func (h *Host) saveModelConfigurationLocked(candidate bootstrap.Config, provider
 	if renamed {
 		// 引用与 provider 定义必须在同一次文件替换中落盘，否则进程重启可能只看到一半。
 		// /model 也使用 SaveConfig 写回有效配置；重命名沿用同一语义。
-		return bootstrap.SaveConfig(h.configPath, candidate)
+		toSave := bootstrap.CloneConfig(candidate)
+		toSave.Language = h.globalLanguage
+		return bootstrap.SaveConfig(h.configPath, toSave)
 	}
 	return bootstrap.SaveProviderConfig(h.configPath, provider, pc)
 }
@@ -380,7 +384,7 @@ func (h *Host) TestModelConnection(ctx context.Context, draft ModelConfiguration
 		}
 	}
 	if !found {
-		return fmt.Errorf("连接测试模型 %q 不在当前模型列表中", modelName)
+		return fmt.Errorf("connection test model %q is not in the current model list", modelName)
 	}
 
 	testConfig := preparedDraft.candidate
@@ -392,20 +396,71 @@ func (h *Host) TestModelConnection(ctx context.Context, draft ModelConfiguration
 	}
 	models, err := bootstrap.NewModelSet(testConfig)
 	if err != nil {
-		return fmt.Errorf("创建测试模型客户端失败: %w", err)
+		return fmt.Errorf("failed to create test model client: %w", err)
 	}
 	if _, err := models.Default.Generate(ctx, []agentcore.Message{agentcore.UserMsg("Reply OK.")}, nil); err != nil {
-		return fmt.Errorf("连接测试失败（%s/%s）: %w", preparedDraft.draft.Provider, modelName, err)
+		return fmt.Errorf("connection test failed (%s/%s): %w", preparedDraft.draft.Provider, modelName, err)
 	}
 	return nil
 }
 
+// ModelCheckResult reports the result of probing the currently configured default model.
+// No credentials are ever included.
+type ModelCheckResult struct {
+	OK                 bool   `json:"ok"`
+	ConfiguredProvider string `json:"configuredProvider"`
+	ConfiguredModel    string `json:"configuredModel"`
+	ActualModel        string `json:"actualModel,omitempty"`
+	Redirected         bool   `json:"redirected"`
+	PricingEstimated   bool   `json:"pricingEstimated"`
+}
+
+// CheckCurrentModel sends a minimal request to the active default provider/model without saving
+// config or exposing API keys, reporting whether the provider redirected to a different model ID.
+func (h *Host) CheckCurrentModel(ctx context.Context) (ModelCheckResult, error) {
+	h.mu.Lock()
+	provider := strings.TrimSpace(h.cfg.Provider)
+	modelName := strings.TrimSpace(h.cfg.ModelName)
+	model := h.models.Default
+	h.mu.Unlock()
+
+	if provider == "" || modelName == "" || model == nil {
+		return ModelCheckResult{}, fmt.Errorf("provider and model are required: %w", ErrProviderNotConfigured)
+	}
+	resp, err := model.Generate(ctx, []agentcore.Message{agentcore.UserMsg("Reply OK.")}, nil)
+	if err != nil {
+		return ModelCheckResult{}, fmt.Errorf("connection test failed (%s/%s): %w", provider, modelName, err)
+	}
+	actual := ""
+	if resp != nil && resp.Message.Usage != nil {
+		actual = strings.TrimSpace(resp.Message.Usage.Model)
+	}
+	redirected := actual != "" && !strings.EqualFold(actual, modelName)
+	lookupID := modelName
+	if actual != "" {
+		lookupID = actual
+	}
+	_, _, estimated := modelreg.DefaultRegistry().ResolveWithMeta(lookupID)
+	return ModelCheckResult{
+		OK:                 true,
+		ConfiguredProvider: provider,
+		ConfiguredModel:    modelName,
+		ActualModel:        actual,
+		Redirected:         redirected,
+		PricingEstimated:   estimated,
+	}, nil
+}
+
 func (h *Host) modelReferencesLocked(provider, model string) []string {
+	return modelReferencesInConfig(h.cfg, provider, model)
+}
+
+func modelReferencesInConfig(cfg bootstrap.Config, provider, model string) []string {
 	var refs []string
-	if h.cfg.Provider == provider && h.cfg.ModelName == model {
+	if cfg.Provider == provider && cfg.ModelName == model {
 		refs = append(refs, "default")
 	}
-	for role, rc := range h.cfg.Roles {
+	for role, rc := range cfg.Roles {
 		if rc.Provider == provider && rc.Model == model {
 			refs = append(refs, role)
 		}

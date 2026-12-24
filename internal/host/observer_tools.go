@@ -165,7 +165,7 @@ func dispatchSummary(agent, task string) string {
 	if firstLine == "" {
 		return agent
 	}
-	return agent + "（" + utils.TruncateRunes(firstLine, 30) + "）"
+	return agent + " (" + utils.TruncateRunes(firstLine, 30) + ")"
 }
 
 func dispatchDetail(task, reason string) string {
@@ -231,7 +231,7 @@ func displayToolName(tool string, args json.RawMessage) string {
 			Chapter int `json:"chapter"`
 		}
 		if json.Unmarshal(args, &p) == nil && p.Chapter > 0 {
-			return fmt.Sprintf("%s(第%d章)", tool, p.Chapter)
+			return fmt.Sprintf("%s(ch %d)", tool, p.Chapter)
 		}
 	case "save_review", "save_review_check":
 		var p struct {
@@ -243,12 +243,12 @@ func displayToolName(tool string, args json.RawMessage) string {
 			label := ""
 			switch p.Scope {
 			case "arc":
-				label = "本弧"
+				label = "arc"
 			case "global":
-				label = "全局"
+				label = "global"
 			default:
 				if p.Chapter > 0 {
-					label = fmt.Sprintf("第%d章", p.Chapter)
+					label = fmt.Sprintf("ch %d", p.Chapter)
 				}
 			}
 			if label == "" {
@@ -264,7 +264,7 @@ func displayToolName(tool string, args json.RawMessage) string {
 			Chapter int `json:"chapter"`
 		}
 		if json.Unmarshal(args, &p) == nil && p.Chapter > 0 {
-			return fmt.Sprintf("%s(第%d章)", tool, p.Chapter)
+			return fmt.Sprintf("%s(ch %d)", tool, p.Chapter)
 		}
 	case "read_chapter":
 		var p struct {
@@ -275,11 +275,11 @@ func displayToolName(tool string, args json.RawMessage) string {
 		if json.Unmarshal(args, &p) == nil && p.Chapter > 0 {
 			suffix := ""
 			if p.Character != "" {
-				suffix = "·" + p.Character + "对话"
+				suffix = "·" + p.Character + " dialogue"
 			} else if p.Source == "draft" {
-				suffix = "·草稿"
+				suffix = "·draft"
 			}
-			return fmt.Sprintf("%s(第%d章%s)", tool, p.Chapter, suffix)
+			return fmt.Sprintf("%s(ch %d%s)", tool, p.Chapter, suffix)
 		}
 	}
 	return tool

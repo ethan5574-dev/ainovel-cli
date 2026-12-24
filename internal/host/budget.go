@@ -79,15 +79,15 @@ func (s *BudgetSentinel) OnCost(total float64) {
 		s.zeroStreak.Store(0)
 	}
 	if total >= s.limit*s.warnRatio && s.state.CompareAndSwap(budgetNormal, budgetWarned) {
-		s.report("warn", fmt.Sprintf("预算告警: 已花费 $%.2f，达到预算 $%.2f 的 %.0f%%", total, s.limit, s.warnRatio*100))
+		s.report("warn", fmt.Sprintf("Budget warning: spent $%.2f (%.0f%% of $%.2f limit)", total, s.warnRatio*100, s.limit))
 	}
 	if total >= s.limit && s.state.CompareAndSwap(budgetWarned, budgetStopPending) {
 		if s.hardStop {
-			s.report("error", fmt.Sprintf("预算用尽: 已花费 $%.2f，超出预算 $%.2f，立即停机", total, s.limit))
+			s.report("error", fmt.Sprintf("Budget limit reached: spent $%.2f (limit $%.2f), stopping immediately", total, s.limit))
 			s.stop(total)
 			return
 		}
-		s.report("error", fmt.Sprintf("预算用尽: 已花费 $%.2f，超出预算 $%.2f，将在当前子代理任务结束后停机", total, s.limit))
+		s.report("error", fmt.Sprintf("Budget limit reached: spent $%.2f (limit $%.2f), stopping after current subagent finishes", total, s.limit))
 	}
 }
 
@@ -113,7 +113,7 @@ func (s *BudgetSentinel) HandleBoundary() bool {
 
 func (s *BudgetSentinel) stop(total float64) {
 	if s.state.CompareAndSwap(budgetStopPending, budgetStopped) {
-		s.abort(fmt.Sprintf("预算停机: 已花费 $%.2f，超出预算 $%.2f；上调 budget.book_usd 后可恢复续跑", total, s.limit))
+		s.abort(fmt.Sprintf("Budget limit reached: spent $%.2f (limit $%.2f); raise budget.book_usd to resume", total, s.limit))
 	}
 }
 
@@ -124,7 +124,7 @@ func (s *BudgetSentinel) Refuse() error {
 		return nil
 	}
 	if cost := s.costNow(); cost >= s.limit {
-		return fmt.Errorf("本书已花费 $%.2f，达到预算上限 $%.2f；请上调配置 budget.book_usd 后重试", cost, s.limit)
+		return fmt.Errorf("%w: spent $%.2f, reached budget limit $%.2f; raise budget.book_usd and retry", ErrBudgetExceeded, cost, s.limit)
 	}
 	return nil
 }

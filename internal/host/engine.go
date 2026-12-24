@@ -36,7 +36,7 @@ type engine struct {
 	style           string // 风格名,补裁时传给 DecidePlanStart
 	// reconsult 把过期干预送回 host 的完整裁定路径(持久化/审计/全量动作应用),
 	// 异步执行——engine 只丢弃过期派单,不自行做残缺的重新裁定。
-	reconsult func(text string)
+	reconsult func(text string, stopAfterRevision bool)
 
 	observer  *observer
 	budget    *BudgetSentinel
@@ -78,11 +78,12 @@ const (
 // controlOp 是干预裁定中修改控制状态的动作(边界提交;RFC §3)。
 // text/facts 保留原始咨询上下文:dispatch 对账失败时以新事实重询。
 type controlOp struct {
-	hold     *arbiter.AdvanceHoldOp
-	reopen   *arbiter.ReopenOp
-	dispatch *arbiter.DispatchOp
-	text     string
-	facts    arbiter.InterventionFacts
+	hold              *arbiter.AdvanceHoldOp
+	reopen            *arbiter.ReopenOp
+	dispatch          *arbiter.DispatchOp
+	text              string
+	facts             arbiter.InterventionFacts
+	stopAfterRevision bool
 }
 
 // start 启动引擎循环;已在运行则 no-op(返回 false)。
@@ -163,17 +164,17 @@ func (e *engine) run(ctx context.Context) {
 			if op.dispatch != nil {
 				if op.text != "" {
 					if err := e.store.RunMeta.SetPendingSteer(op.text); err != nil {
-						slog.Warn("残留干预回存失败", "module", "engine", "err", err)
+						slog.Warn("Failed to re-save pending intervention", "module", "engine", "err", err)
 					}
 				}
 				e.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Level: "warn",
-					Summary: "引擎已停,裁定派单未执行;干预已保留,继续创作时自动重新裁定"})
+					Summary: "Engine stopped before executing decision dispatch; intervention retained and will be re-evaluated on resume"})
 				op.dispatch = nil
 			}
 			if op.hold != nil || op.reopen != nil {
 				if err := e.applyControlOp(context.Background(), op); err != nil {
 					e.emitEvent(Event{Time: time.Now(), Category: "ERROR", Level: "error",
-						Summary: "引擎退出时补提干预失败: " + err.Error()})
+						Summary: "Failed to persist intervention on engine exit: " + err.Error()})
 				}
 			}
 		}
@@ -197,7 +198,7 @@ func (e *engine) run(ctx context.Context) {
 		if inst == nil {
 			state, err := flow.LoadState(e.store)
 			if err != nil {
-				e.pauseWithNotify(notify.KindWorkerFailure, "路由事实读取失败，已暂停: "+err.Error())
+				e.pauseWithNotify(notify.KindWorkerFailure, "Failed to read routing facts, paused: "+err.Error())
 				return
 			}
 			// Rework recheck may already be persisted before the process writes back book completion.
@@ -233,7 +234,7 @@ func (e *engine) run(ctx context.Context) {
 			var err error
 			inst, err = e.planStartFallback(ctx)
 			if err != nil {
-				e.pauseWithNotify(notify.KindPlanStart, "规划恢复事实读取失败，已暂停: "+err.Error())
+				e.pauseWithNotify(notify.KindPlanStart, "Failed to read planning resume facts, paused: "+err.Error())
 				return
 			}
 		}
@@ -244,7 +245,7 @@ func (e *engine) run(ctx context.Context) {
 		}
 		replaced, err := e.precheck(inst)
 		if err != nil {
-			e.pauseWithNotify(notify.KindWorkerFailure, "派单前置校验失败，已暂停: "+err.Error())
+			e.pauseWithNotify(notify.KindWorkerFailure, "Dispatch pre-check failed, paused: "+err.Error())
 			return
 		}
 		if replaced != nil {
@@ -252,7 +253,7 @@ func (e *engine) run(ctx context.Context) {
 		}
 		allowed, gateErr := e.gate.Allow(inst)
 		if gateErr != nil {
-			e.pauseWithNotify(notify.KindAdvanceGate, "章节推进控制错误，已暂停: "+gateErr.Error())
+			e.pauseWithNotify(notify.KindAdvanceGate, "Chapter advance control error, paused: "+gateErr.Error())
 			return
 		}
 		if !allowed {
@@ -339,7 +340,7 @@ func (e *engine) planStartFallback(ctx context.Context) (*flow.Instruction, erro
 		return &flow.Instruction{
 			Agent:  meta.PlanStart.Planner,
 			Task:   meta.PlanStart.PlannerTask,
-			Reason: "按已固化的启动裁定开始规划",
+			Reason: "Start planning from saved startup decision",
 		}, nil
 	}
 	if meta.StartPrompt == "" {
@@ -351,7 +352,7 @@ func (e *engine) planStartFallback(ctx context.Context) (*flow.Instruction, erro
 // retryPlanStart 补裁启动决策并固化(裁定先落事实再执行,与 StartPrepared 同构)。
 func (e *engine) retryPlanStart(ctx context.Context, prompt string) *flow.Instruction {
 	start := time.Now()
-	decision, derr := runObservedDecision(e.observer, "启动补裁", func() (arbiter.PlanStartDecision, error) {
+	decision, derr := runObservedDecision(e.observer, "Startup decision retry", func() (arbiter.PlanStartDecision, error) {
 		return arbiter.DecidePlanStart(ctx, e.arbiterModel, e.planStartPrompt, prompt, e.style)
 	})
 	rec := storepkg.DecisionRecord{Kind: "plan_start", Decider: "arbiter", Input: prompt,
@@ -365,7 +366,7 @@ func (e *engine) retryPlanStart(ctx context.Context, prompt string) *flow.Instru
 	}
 	rec, recErr := e.store.Decisions.Append(rec)
 	if recErr != nil {
-		slog.Warn("启动补裁审计落盘失败", "module", "engine", "err", recErr)
+		slog.Warn("Failed to persist startup decision retry audit record", "module", "engine", "err", recErr)
 	}
 	if derr != nil {
 		e.pauseWithNotify(notify.KindPlanStart, "Startup decision failed; paused (check model/network configuration before continuing): "+derr.Error())
@@ -390,7 +391,7 @@ func (e *engine) precheck(inst *flow.Instruction) (*flow.Instruction, error) {
 	}
 	if progress != nil && progress.Phase == domain.PhaseComplete {
 		// 完本期唯一合法出路是 reopen(干预动作),任何派发直接丢弃。
-		slog.Warn("完本期派发被丢弃", "module", "engine", "agent", inst.Agent)
+		slog.Warn("Discarded dispatch during complete phase", "module", "engine", "agent", inst.Agent)
 		return &flow.Instruction{}, nil // 置空:下轮 Route 归 nil 自然停机
 	}
 	if inst.Agent == "writer" {
@@ -399,7 +400,7 @@ func (e *engine) precheck(inst *flow.Instruction) (*flow.Instruction, error) {
 			if progress != nil {
 				phase = string(progress.Phase)
 			}
-			return nil, fmt.Errorf("writer 仅能在 writing 阶段派发（当前 phase=%s）: %w", phase, errInvalidWriteTarget)
+			return nil, fmt.Errorf("writer can only be dispatched in writing phase (current phase=%s): %w", phase, errInvalidWriteTarget)
 		}
 		ch, err := writerTargetChapter(e.store)
 		if err != nil {
@@ -415,7 +416,7 @@ func (e *engine) precheck(inst *flow.Instruction) (*flow.Instruction, error) {
 				return &flow.Instruction{
 					Agent:  "architect_long",
 					Task:   fmt.Sprintf("The next arc is a skeleton (%s). Expand it with expand_next_arc; if the volume is finished, use save_foundation(type=append_volume) to append and detail the next volume.", err),
-					Reason: "写作目标章未展开,先展开再续写",
+					Reason: "Target chapter is not expanded yet; expand outline before continuing",
 				}, nil
 			}
 		}
@@ -431,7 +432,7 @@ func writerTargetChapter(st *storepkg.Store) (int, error) {
 		return 0, fmt.Errorf("load progress: %w", err)
 	}
 	if progress == nil {
-		return 0, fmt.Errorf("progress 未初始化")
+		return 0, fmt.Errorf("progress is not initialized")
 	}
 	if len(progress.PendingRewrites) > 0 {
 		return progress.PendingRewrites[0], nil
@@ -465,12 +466,12 @@ func (e *engine) trackDeadlock(ctx context.Context, inst **flow.Instruction) (st
 	}
 	// Arbiter 僵局咨询(repeats ∈ [consultAt, abortAt))。裁定 retry 不清零计数。
 	facts := e.failureFacts("deadlock", in, e.workerErrorFor(in))
-	decision, err := runObservedDecision(e.observer, "僵局裁定", func() (arbiter.FailureDecision, error) {
+	decision, err := runObservedDecision(e.observer, "Deadlock decision", func() (arbiter.FailureDecision, error) {
 		return arbiter.DecideFailure(ctx, e.arbiterModel, e.failurePrompt, facts)
 	})
 	e.recordFailureDecision("deadlock", in, facts, decision, err)
 	if err != nil {
-		e.pauseWithNotify(notify.KindDeadlock, "僵局裁定失败,已暂停等待人工介入: "+err.Error())
+		e.pauseWithNotify(notify.KindDeadlock, "Deadlock decision failed, paused for manual intervention: "+err.Error())
 		return true
 	}
 	switch decision.Action {
@@ -529,12 +530,12 @@ func (e *engine) handleWorkerError(ctx context.Context, inst *flow.Instruction, 
 	}
 	e.failedKey = ""
 	facts := e.failureFacts("worker_failure", inst, werr)
-	decision, err := runObservedDecision(e.observer, "失败裁定", func() (arbiter.FailureDecision, error) {
+	decision, err := runObservedDecision(e.observer, "Failure decision", func() (arbiter.FailureDecision, error) {
 		return arbiter.DecideFailure(ctx, e.arbiterModel, e.failurePrompt, facts)
 	})
 	e.recordFailureDecision("worker_failure", inst, facts, decision, err)
 	if err != nil {
-		e.pauseWithNotify(notify.KindWorkerFailure, "失败裁定不可用,已暂停等待人工介入: "+msg+contentFilterAdvice(werr))
+		e.pauseWithNotify(notify.KindWorkerFailure, "Failure decision unavailable, paused for manual intervention: "+msg+contentFilterAdvice(werr))
 		return true
 	}
 	switch decision.Action {
@@ -647,12 +648,12 @@ func contentFilterAdvice(werr error) string {
 	if !errors.Is(werr, agentcore.ErrProviderContentFilter) {
 		return ""
 	}
-	return "。这是服务商内容审核拦截(非本地错误),可选: /model 切到无审核层的服务商后输入「继续」;或修改本章草稿(drafts/)措辞后再继续;原样重试大概率仍被拦"
+	return ". This was blocked by the provider's content filter (not a local error). Options: switch to another provider via /model and continue, or revise the chapter draft (drafts/) wording before retrying; retrying unchanged text will likely be blocked again."
 }
 
 // errInvalidWriteTarget 标记 runWorker 前置校验拦下的非法写作目标，供错误链和
 // Arbiter 事实保留稳定语义；是否重试或改派仍由统一失败流程决定。
-var errInvalidWriteTarget = errors.New("非法写作目标")
+var errInvalidWriteTarget = errors.New("invalid write target")
 
 func (e *engine) failureFacts(kind string, inst *flow.Instruction, workerErr error) arbiter.FailureFacts {
 	f := arbiter.FailureFacts{Kind: kind, Agent: inst.Agent, Task: inst.Task, Repeats: e.repeats}
@@ -665,13 +666,13 @@ func (e *engine) failureFacts(kind string, inst *flow.Instruction, workerErr err
 	}
 	missing, err := e.store.FoundationMissing()
 	if err != nil {
-		f.FactWarnings = append(f.FactWarnings, "基础设定状态读取失败: "+err.Error())
+		f.FactWarnings = append(f.FactWarnings, "Failed to read foundation status: "+err.Error())
 	} else {
 		f.FoundationGap = missing
 	}
 	p, err := e.store.Progress.Load()
 	if err != nil {
-		f.FactWarnings = append(f.FactWarnings, "创作进度读取失败: "+err.Error())
+		f.FactWarnings = append(f.FactWarnings, "Failed to read progress: "+err.Error())
 	}
 	if p != nil {
 		f.Phase = string(p.Phase)
@@ -694,7 +695,7 @@ func (e *engine) recordFailureDecision(kind string, inst *flow.Instruction, fact
 		rec.Error = derr.Error()
 	}
 	if _, err := e.store.Decisions.Append(rec); err != nil {
-		slog.Warn("裁定审计落盘失败", "module", "engine", "kind", kind, "err", err)
+		slog.Warn("Failed to persist decision audit record", "module", "engine", "kind", kind, "err", err)
 	}
 }
 
@@ -719,11 +720,11 @@ func (e *engine) applyPendingOps(ctx context.Context) (deferGate bool) {
 				// 这里回存整条干预,恢复/继续时重新裁定重试(动作幂等 + 重询按新事实)。
 				if op.text != "" {
 					if serr := e.store.RunMeta.SetPendingSteer(op.text); serr != nil {
-						slog.Warn("干预回存失败", "module", "engine", "err", serr)
+						slog.Warn("Failed to re-save intervention", "module", "engine", "err", serr)
 					}
 				}
 				e.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Level: "warn",
-					Summary: "干预动作执行失败,已保留;恢复/继续时自动重试"})
+					Summary: "Intervention action failed, retained and will retry on resume"})
 			} else if pairedHoldDispatch && e.nextDefersGate() {
 				// 只有 hold 与配对派单都成功落地，才允许绕过本次 Gate。
 				// hold 写入失败或派单因事实过期被丢弃时继续绕过，都会让
@@ -749,17 +750,17 @@ func (e *engine) applyControlOp(ctx context.Context, op controlOp) error {
 		// 会残留，并与按新事实重新裁定出的 hold 冲突，最终只暂停却漏做修改。
 		fresh, err := arbiter.CollectInterventionFacts(e.store)
 		if err != nil {
-			return fmt.Errorf("刷新干预事实: %w", err)
+			return fmt.Errorf("refresh intervention facts: %w", err)
 		}
 		if fresh.Phase != op.facts.Phase || fresh.Flow != op.facts.Flow ||
 			fresh.QueueHead() != op.facts.QueueHead() {
 			e.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Level: "warn",
-				Summary: "裁定派单已过时(事实推进),以最新事实重新裁定"})
+				Summary: "Decision dispatch is stale (facts advanced); re-evaluating against latest facts"})
 			e.recordStale(op)
 			if op.text != "" && e.reconsult != nil {
 				// 同步重询:干预必须先于后续创作生效——异步会让引擎在新裁定
 				// 落地前又派一个 worker。新动作由 applyPendingOps 在本边界排空。
-				e.reconsult(op.text)
+				e.reconsult(op.text, op.stopAfterRevision)
 			}
 			return nil
 		}
@@ -768,32 +769,32 @@ func (e *engine) applyControlOp(ctx context.Context, op controlOp) error {
 		if op.hold.Cancel {
 			meta, err := e.store.RunMeta.Load()
 			if err != nil {
-				e.emitEvent(Event{Time: time.Now(), Category: "ERROR", Summary: "读取一次性暂停失败: " + err.Error(), Level: "error"})
+				e.emitEvent(Event{Time: time.Now(), Category: "ERROR", Summary: "Failed to read one-time hold: " + err.Error(), Level: "error"})
 				return err
 			}
 			if meta != nil && meta.AdvanceHold != nil {
 				if err := e.store.RunMeta.ClearAdvanceHold(*meta.AdvanceHold); err != nil {
-					e.emitEvent(Event{Time: time.Now(), Category: "ERROR", Summary: "取消一次性暂停失败: " + err.Error(), Level: "error"})
+					e.emitEvent(Event{Time: time.Now(), Category: "ERROR", Summary: "Failed to clear one-time hold: " + err.Error(), Level: "error"})
 					return err
 				}
 			}
-			e.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Summary: "已取消一次性暂停", Level: "info"})
+			e.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Summary: "One-time hold cleared", Level: "info"})
 		} else {
 			hold := domain.AdvanceHold{After: op.hold.After, TargetChapter: op.hold.TargetChapter, Reason: op.hold.Reason}
 			if err := e.store.RunMeta.SetAdvanceHold(hold); err != nil {
-				e.emitEvent(Event{Time: time.Now(), Category: "ERROR", Summary: "设置一次性暂停失败: " + err.Error(), Level: "error"})
+				e.emitEvent(Event{Time: time.Now(), Category: "ERROR", Summary: "Failed to set one-time hold: " + err.Error(), Level: "error"})
 				return err // hold 未落盘时关联 dispatch 不得执行
 			}
-			e.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Summary: "已设置一次性暂停: " + op.hold.Reason, Level: "info"})
+			e.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Summary: "One-time hold set: " + op.hold.Reason, Level: "info"})
 		}
 	}
 	if op.reopen != nil {
 		if err := tools.ReopenBook(e.store, op.reopen.Chapters, op.reopen.Reason); err != nil {
-			e.emitEvent(Event{Time: time.Now(), Category: "ERROR", Summary: "重开返工失败: " + err.Error(), Level: "error"})
+			e.emitEvent(Event{Time: time.Now(), Category: "ERROR", Summary: "Failed to reopen book for rework: " + err.Error(), Level: "error"})
 			fail(err)
 		} else {
 			e.emitEvent(Event{Time: time.Now(), Category: "SYSTEM",
-				Summary: fmt.Sprintf("已重开全书返工: 第 %v 章入队", op.reopen.Chapters), Level: "info"})
+				Summary: fmt.Sprintf("Reopened book for rework: chapters %v queued", op.reopen.Chapters), Level: "info"})
 		}
 	}
 	if op.dispatch != nil {
@@ -803,7 +804,7 @@ func (e *engine) applyControlOp(ctx context.Context, op controlOp) error {
 		// 已知窗口(best-effort 边界,见 engine-arbiter.md 澄清③):派单自此存于内存,
 		// worker 启动前被硬杀(kill -9,defer 不执行)会丢失本次派单意图——
 		// 正常退出/Abort 由 run 的 defer 回存 PendingSteer 兜底。
-		e.next = &flow.Instruction{Agent: op.dispatch.Agent, Task: interventionDispatchTask(op.dispatch.Task, op.text), Reason: "用户干预裁定"}
+		e.next = &flow.Instruction{Agent: op.dispatch.Agent, Task: interventionDispatchTask(op.dispatch.Task, op.text), Reason: "User intervention decision"}
 		e.deferGateForNext = op.hold != nil && !op.hold.Cancel
 		e.mu.Unlock()
 	}
@@ -817,7 +818,7 @@ func interventionDispatchTask(task, original string) string {
 	if strings.TrimSpace(original) == "" {
 		return task
 	}
-	return task + "\n\n用户原始干预（本次修改授权的唯一来源；上下文只用于理解，不得扩大目标或范围）：\n" + original
+	return task + "\n\nOriginal user intervention (the sole source of authorization for this change; surrounding context is for understanding only and must not expand scope):\n" + original
 }
 
 func (e *engine) recordStale(op controlOp) {
@@ -826,14 +827,14 @@ func (e *engine) recordStale(op controlOp) {
 		rec.Facts = data
 	}
 	if _, err := e.store.Decisions.Append(rec); err != nil {
-		slog.Warn("stale 记录失败", "module", "engine", "err", err)
+		slog.Warn("Failed to record stale decision", "module", "engine", "err", err)
 	}
 }
 
 // pauseWithNotify 引擎自主暂停(僵局熔断/失败裁定 abort):离屏通知 + 走 host 统一
 // 暂停语义(onPause → abortWithEvent:lifecycle=paused + 屏内事件 + cancel ctx)。
 func (e *engine) pauseWithNotify(kind, body string) {
-	e.notify(kind, "warn", "ainovel: 引擎暂停", body)
+	e.notify(kind, "warn", "ainovel: engine paused", body)
 	if e.onPause != nil {
 		e.onPause(body)
 		return

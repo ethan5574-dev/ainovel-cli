@@ -1,12 +1,17 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import * as api from '../api/client'
 import type { ProviderPreset, SetupProtocolType } from '../api/types'
+import { useI18n } from '../i18n/useI18n'
+import { formatApiError } from '../utils/apiErrors'
+import { Select } from '../components/Select'
 
 // Mirrors bootstrap.RunSetup()'s TUI wizard (internal/bootstrap/setup.go): same four fields
 // (provider, API key, base URL, model), same POST /api/setup/complete backing it. On success,
-// the parent (App.tsx) re-polls /api/setup/status and swaps to the dashboard with no reload —
-// the runtime is already attached server-side by the time this resolves.
+// the parent (App.tsx) swaps to the dashboard with no reload — the runtime is already attached.
 export function Onboarding({ onComplete }: { onComplete: () => void }) {
+  const { t, lang, setLang } = useI18n()
+  const langRef = useRef(lang)
+  useEffect(() => { langRef.current = lang }, [lang])
   const [providers, setProviders] = useState<ProviderPreset[] | null>(null)
   const [types, setTypes] = useState<SetupProtocolType[]>([])
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -28,7 +33,7 @@ export function Onboarding({ onComplete }: { onComplete: () => void }) {
         setTypes(res.types)
         if (res.providers.length > 0) setSelected(res.providers[0].Name)
       })
-      .catch((err) => setLoadError(err instanceof Error ? err.message : String(err)))
+      .catch((err) => setLoadError(formatApiError(err, langRef.current)))
   }, [])
 
   const preset = providers?.find((p) => p.Name === selected)
@@ -52,7 +57,7 @@ export function Onboarding({ onComplete }: { onComplete: () => void }) {
       })
       onComplete()
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : String(err))
+      setSubmitError(formatApiError(err, lang))
       setSubmitting(false)
     }
   }
@@ -60,16 +65,16 @@ export function Onboarding({ onComplete }: { onComplete: () => void }) {
   if (loadError) {
     return (
       <div className="placeholder-screen">
-        <h1>Setup required</h1>
-        <p style={{ color: 'red' }}>Failed to load provider list: {loadError}</p>
+        <h1>{t('onboardingTitle')}</h1>
+        <p className="form-error">{t('onboardingLoadFailed')}: {loadError}</p>
       </div>
     )
   }
   if (!providers) {
     return (
       <div className="placeholder-screen">
-        <h1>Setup required</h1>
-        <p>Loading providers…</p>
+        <h1>{t('onboardingTitle')}</h1>
+        <p>{t('onboardingLoading')}</p>
       </div>
     )
   }
@@ -78,81 +83,84 @@ export function Onboarding({ onComplete }: { onComplete: () => void }) {
 
   return (
     <div className="placeholder-screen">
-      <h1>Welcome to ainovel-cli</h1>
-      <p>No configuration found yet. Choose a provider and model to get started.</p>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
+        <div>
+          <h1>{t('onboardingTitle')}</h1>
+          <p>{t('onboardingSubtitle')}</p>
+        </div>
+        <button
+          type="button"
+          className="button ghost lang-toggle"
+          onClick={() => setLang(lang === 'vi' ? 'en' : 'vi')}
+        >
+          {lang === 'vi' ? '🇻🇳 VI' : '🇬🇧 EN'}
+        </button>
+      </div>
 
-      <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 420 }}>
+      <form onSubmit={submit} className="stack-form" style={{ marginTop: 14 }}>
         <label>
-          Provider
-          <select value={selected} onChange={(e) => setSelected(e.target.value)} style={{ display: 'block', width: '100%' }}>
-            {providers.map((p) => (
-              <option key={p.Name} value={p.Name}>
-                {p.Label}
-              </option>
-            ))}
-          </select>
+          {t('onboardingProvider')}
+          <Select
+            value={selected}
+            options={providers.map((p) => ({ value: p.Name, label: p.Label }))}
+            onChange={(e) => setSelected(e.target.value)}
+          />
         </label>
 
         {isCustom && (
           <>
             <label>
-              Provider name
+              {t('onboardingCustomName')}
               <input
                 value={customName}
                 onChange={(e) => setCustomName(e.target.value)}
                 placeholder="my-proxy"
                 required
-                style={{ display: 'block', width: '100%' }}
               />
             </label>
             <label>
-              API protocol type
-              <select value={protocolType} onChange={(e) => setProtocolType(e.target.value)} required style={{ display: 'block', width: '100%' }}>
-                <option value="" disabled>
-                  Select a protocol…
-                </option>
-                {types.map((t) => (
-                  <option key={t.name} value={t.name}>
-                    {t.label}
-                  </option>
-                ))}
-              </select>
+              {t('onboardingProtocol')}
+              <Select
+                value={protocolType}
+                placeholder={t('onboardingSelectProtocol')}
+                options={types.map((item) => ({ value: item.name, label: item.label }))}
+                onChange={(e) => setProtocolType(e.target.value)}
+                required
+              />
             </label>
           </>
         )}
 
         <label>
-          API Key {apiKeyOptional && '(optional)'}
+          {t('onboardingApiKey')} {apiKeyOptional && `(${t('onboardingOptional')})`}
           <input
             type="password"
             value={apiKey}
             onChange={(e) => setApiKey(e.target.value)}
             placeholder="sk-xxx"
             required={!apiKeyOptional}
-            style={{ display: 'block', width: '100%' }}
           />
         </label>
 
         <label>
-          Base URL {!isCustom && '(leave blank for the official endpoint)'}
-          <input value={baseURL} onChange={(e) => setBaseURL(e.target.value)} style={{ display: 'block', width: '100%' }} />
+          {t('onboardingBaseUrl')} {!isCustom && `(${t('onboardingOfficialHint')})`}
+          <input value={baseURL} onChange={(e) => setBaseURL(e.target.value)} />
         </label>
 
         <label>
-          Model name
+          {t('onboardingModelName')}
           <input
             value={model}
             onChange={(e) => setModel(e.target.value)}
             placeholder="e.g. gpt-4o / claude-sonnet-4 / gemini-2.5-pro"
             required
-            style={{ display: 'block', width: '100%' }}
           />
         </label>
 
-        {submitError && <p style={{ color: 'red' }}>{submitError}</p>}
+        {submitError && <p className="form-error">{submitError}</p>}
 
         <button type="submit" disabled={submitting}>
-          {submitting ? 'Saving…' : 'Save and continue'}
+          {submitting ? t('onboardingSaving') : t('onboardingSaveContinue')}
         </button>
       </form>
     </div>

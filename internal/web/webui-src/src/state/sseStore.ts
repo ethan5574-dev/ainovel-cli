@@ -5,16 +5,16 @@
 // external store cleanly.
 //
 // Reconnection has two layers, matching internal/web/server.go's handleEvents:
-//  - In-tab network blips: the browser's native EventSource retry automatically resends the
-//    last SSE `id:` it saw as a `Last-Event-ID` request header — zero client code needed for
-//    this case, the server just has to honor that header (it does).
-//  - Full page reloads: EventSource can't set request headers on initial construction, so
-//    Last-Event-ID can't survive a reload. We persist the last-seen id to sessionStorage
-//    ourselves and pass it as `?after=` when constructing a fresh EventSource.
-// Either path can occasionally re-deliver an event the client already rendered (e.g. a stale
-// sessionStorage id after a long gap) — upsertEvent's dedupe key handles that for events with a
-// stable ID (call-correlated DISPATCH/TOOL/DECISION rows); for ID-less rows (SYSTEM/ERROR/...)
-// it falls back to a content key, since those are byte-identical on replay.
+//  - Fresh tab / full page reload: events starts empty, so we connect to /api/events with no
+//    `?after=` and let the server backfill the recent durable queue (including recent ERROR
+//    events so failures survive reloads).
+//  - In-tab reconnect after events are already loaded: EventSource's native `Last-Event-ID`
+//    handles automatic retries, and we also pass the in-memory `lastEventId` as `?after=`
+//    when calling connect() again.
+// Either path can occasionally re-deliver an event the client already rendered — upsertEvent's
+// dedupe key handles that for events with a stable ID (call-correlated DISPATCH/TOOL/DECISION
+// rows); for ID-less rows (SYSTEM/ERROR/...) it falls back to a content key, since those are
+// byte-identical on replay.
 import type { HostEvent, ImportEvent, UISnapshot } from '../api/types'
 
 export type ConnectionStatus = 'connecting' | 'open' | 'reconnecting' | 'closed'
@@ -22,7 +22,6 @@ export type ConnectionStatus = 'connecting' | 'open' | 'reconnecting' | 'closed'
 const MAX_EVENTS = 500
 const MAX_STREAM_CHARS = 120_000
 const STREAM_TRIM_TO = 100_000
-const LAST_EVENT_ID_KEY = 'ainovel:sse:lastEventId'
 
 type Listener = () => void
 
@@ -54,6 +53,7 @@ export function createSSEStore() {
   const importEvent = makeSlice<ImportEvent | null>(null)
 
   let source: EventSource | null = null
+  let lastEventId = ''
   let pendingStream = ''
   let streamFrame: number | null = null
   const seenKeys = new Set<string>()
@@ -79,8 +79,9 @@ export function createSSEStore() {
   function connect() {
     if (source) return
     status.set('connecting')
-    const after = sessionStorage.getItem(LAST_EVENT_ID_KEY)
-    const url = after ? `/api/events?after=${encodeURIComponent(after)}` : '/api/events'
+    const url = events.get().length > 0 && lastEventId !== ''
+      ? `/api/events?after=${encodeURIComponent(lastEventId)}`
+      : '/api/events'
     source = new EventSource(url)
 
     source.onopen = () => status.set('open')
@@ -96,7 +97,7 @@ export function createSSEStore() {
     })
     source.addEventListener('event', (e) => {
       const msg = e as MessageEvent
-      if (msg.lastEventId) sessionStorage.setItem(LAST_EVENT_ID_KEY, msg.lastEventId)
+      if (msg.lastEventId) lastEventId = msg.lastEventId
       events.set(upsertEvent(events.get(), JSON.parse(msg.data)))
     })
     source.addEventListener('delta', (e) => {

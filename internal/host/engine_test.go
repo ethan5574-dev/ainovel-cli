@@ -104,8 +104,8 @@ func TestInterventionDispatchTaskPreservesOriginalAuthority(t *testing.T) {
 	if !strings.Contains(got, original) {
 		t.Fatalf("用户原始干预未被逐字保留: %q", got)
 	}
-	if !strings.Contains(got, "修改授权的唯一来源") {
-		t.Fatalf("缺少授权边界说明: %q", got)
+	if !strings.Contains(got, "Original user intervention") || !strings.Contains(got, "must not expand scope") {
+		t.Fatalf("missing authorization boundary note: %q", got)
 	}
 }
 

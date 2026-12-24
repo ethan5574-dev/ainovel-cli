@@ -3,7 +3,6 @@ package host
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -56,8 +55,10 @@ type Host struct {
 	gate            *ChapterAdvanceGate // 章节许可与一次性暂停的统一政策组件
 	notifier        *notify.Notifier    // 无人值守告警；未启用为 nil（Send nil 安全）
 	configPath      string              // 配置写盘目标：/config、/model 就近写当前生效的那份（项目级存在则写它，否则全局）
+	globalLanguage  string              // language loaded from config file; never overwritten by book RunMeta.Language
 	logCleanup      func()
 	fileLogErr      error
+	startedAt       time.Time
 
 	events   chan Event
 	streamCh chan string
@@ -98,6 +99,26 @@ const (
 // userRulesBuildTimeout bounds startup/resume rule normalization. A full outline can require minutes
 // per call; allow headroom, then degrade to raw preferences rather than blocking book startup.
 const userRulesBuildTimeout = 3 * time.Minute
+
+func bookHasExistingChapters(store *storepkg.Store, outputDir string) bool {
+	if store != nil {
+		if progress, err := store.Progress.Load(); err == nil && progress != nil {
+			if len(progress.CompletedChapters) > 0 || progress.InProgressChapter > 0 {
+				return true
+			}
+		}
+	}
+	if outputDir != "" {
+		if entries, err := os.ReadDir(filepath.Join(outputDir, "chapters")); err == nil {
+			for _, entry := range entries {
+				if !entry.IsDir() && strings.HasSuffix(strings.ToLower(entry.Name()), ".md") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
 
 // New 创建 Host。
 func New(cfg bootstrap.Config, bundle assets.Bundle, options ...NewOption) (*Host, error) {
@@ -153,10 +174,17 @@ func New(cfg bootstrap.Config, bundle assets.Bundle, options ...NewOption) (*Hos
 	if err := store.RunMeta.Init(cfg.Style, cfg.Provider, cfg.ModelName); err != nil {
 		return nil, fmt.Errorf("init run meta: %w", err)
 	}
-	if cfg.Language != "" {
-		_ = store.RunMeta.SetLanguage(cfg.Language)
-	} else if meta, err := store.RunMeta.Load(); err == nil && meta != nil && meta.Language != "" {
+	// Preserve the global config's language before overlaying per-book RunMeta.Language,
+	// so saving provider/model changes never leaks book language into config.json.
+	// Only an empty (0-chapter) book inherits the global default language; existing books
+	// without meta.Language keep "" (auto) instead of getting overwritten on open.
+	globalLanguage := cfg.Language
+	if meta, err := store.RunMeta.Load(); err == nil && meta != nil && meta.Language != "" {
 		cfg.Language = meta.Language
+	} else if bookHasExistingChapters(store, cfg.OutputDir) {
+		cfg.Language = ""
+	} else if cfg.Language != "" {
+		_ = store.RunMeta.SetLanguage(cfg.Language)
 	}
 	// Refresh OpenRouter window/pricing metadata in a background goroutine, with a 24h disk cache.
 	modelreg.StartPricingRefresh(modelreg.DefaultRegistry(), bootstrap.DefaultConfigDir())
@@ -165,7 +193,7 @@ func New(cfg bootstrap.Config, bundle assets.Bundle, options ...NewOption) (*Hos
 	if err != nil {
 		return nil, fmt.Errorf("create models: %w", err)
 	}
-	slog.Info("模型就绪", "module", "boot", "summary", models.Summary())
+	slog.Info("Models ready", "module", "boot", "summary", models.Summary())
 
 	usage := NewUsageTracker(models, store)
 	// 优先读 meta/usage.json；以下情况都走 sessions/*.jsonl 一次性回填：
@@ -175,15 +203,15 @@ func New(cfg bootstrap.Config, bundle assets.Bundle, options ...NewOption) (*Hos
 	// 回填完立即 SaveNow，把结果固化下来，下次启动直接 Load 命中。
 	loaded, loadErr := usage.LoadFromStore()
 	if loadErr != nil {
-		slog.Warn("usage 加载失败，将尝试从 sessions 回填", "module", "usage", "err", loadErr)
+		slog.Warn("Failed to load usage; will try replaying from sessions", "module", "usage", "err", loadErr)
 	}
 	if !loaded {
 		if n, err := usage.ReplaySessions(cfg.OutputDir); err != nil {
-			slog.Warn("usage replay 失败", "module", "usage", "err", err)
+			slog.Warn("Usage replay failed", "module", "usage", "err", err)
 		} else if n > 0 {
-			slog.Info("usage 从 session 回填完成", "module", "usage", "messages", n)
+			slog.Info("Usage replayed from sessions", "module", "usage", "messages", n)
 			if err := usage.SaveNow(); err != nil {
-				slog.Warn("usage 回填后保存失败", "module", "usage", "err", err)
+				slog.Warn("Failed to save replayed usage", "module", "usage", "err", err)
 			}
 		}
 	}
@@ -214,8 +242,10 @@ func New(cfg bootstrap.Config, bundle assets.Bundle, options ...NewOption) (*Hos
 		usage:           usage,
 		usageCancel:     usageCancel,
 		configPath:      bootstrap.EffectiveConfigPath(),
+		globalLanguage:  globalLanguage,
 		logCleanup:      logCleanup,
 		fileLogErr:      fileLogErr,
+		startedAt:       time.Now(),
 		events:          make(chan Event, 100),
 		streamCh:        make(chan string, 256),
 		done:            make(chan struct{}, 4),
@@ -237,7 +267,7 @@ func New(cfg bootstrap.Config, bundle assets.Bundle, options ...NewOption) (*Hos
 		func(reason string) { h.abortWithEvent(reason, "error") },
 		func(level, summary string) {
 			h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Summary: summary, Level: level})
-			h.notifier.Send(notify.Notification{Kind: notify.KindBudget, Level: level, Title: "ainovel: 预算", Body: summary})
+			h.notifier.Send(notify.Notification{Kind: notify.KindBudget, Level: level, Title: "ainovel: budget", Body: summary})
 		},
 	); sentinel != nil {
 		h.budget = sentinel
@@ -328,7 +358,7 @@ func (h *Host) PrepareUserRules(rawPrompt string) error {
 	snap, err := runObservedStep(h.observer, "SYSTEM", "rules", "Rule normalization",
 		func() (*rules.Snapshot, error) { return svc.Build(ctx, rawPrompt) })
 	if err != nil {
-		return fmt.Errorf("用户规则快照落盘失败，无法继续: %w", err)
+		return fmt.Errorf("failed to persist user rules snapshot: %w", err)
 	}
 	logUserRulesSnapshot(snap)
 	// normalizeOrDegrade silently falls back when normalization fails, leaving rules unstructured.
@@ -351,7 +381,7 @@ func (h *Host) ensureUserRules() {
 	svc := userrules.NewService(h.store, h.models.Default, rules.DefaultOptions())
 	snap, err := svc.GetOrBuild(ctx)
 	if err != nil {
-		slog.Warn("用户规则快照读取/生成失败，运行时将退到内置默认", "module", "rules", "err", err)
+		slog.Warn("Failed to read/generate user rules snapshot; falling back to built-in defaults", "module", "rules", "err", err)
 		return
 	}
 	logUserRulesSnapshot(snap)
@@ -362,15 +392,15 @@ func logUserRulesSnapshot(snap *rules.Snapshot) {
 	if snap == nil {
 		return
 	}
-	slog.Info("用户规则快照",
+	slog.Info("User rules snapshot",
 		"module", "rules",
 		"status", string(snap.Status),
-		"来源", snap.Sources,
-		"禁用短语", len(snap.Structured.ForbiddenPhrases),
-		"疲劳词", len(snap.Structured.FatigueWords),
+		"sources", snap.Sources,
+		"forbidden_phrases", len(snap.Structured.ForbiddenPhrases),
+		"fatigue_words", len(snap.Structured.FatigueWords),
 	)
 	if snap.Status == rules.StatusDegraded {
-		slog.Warn("部分规则未能解析，已按 raw preferences 运行（可重新生成快照）",
+		slog.Warn("Some rules could not be normalized and are running as raw preferences (snapshot can be regenerated)",
 			"module", "rules", "uncertain", snap.Uncertain)
 	}
 }
@@ -384,11 +414,11 @@ func (h *Host) StartPrepared(rawRequirement string) error {
 	h.mu.Lock()
 	if h.lifecycle == lifecycleRunning {
 		h.mu.Unlock()
-		return fmt.Errorf("already running")
+		return fmt.Errorf("already running: %w", ErrEngineRunning)
 	}
 	if h.cocreating {
 		h.mu.Unlock()
-		return fmt.Errorf("stage co-creation in progress; please finish co-creation first")
+		return fmt.Errorf("stage co-creation in progress; please finish co-creation first: %w", ErrCoCreateInProgress)
 	}
 	h.mu.Unlock()
 
@@ -450,7 +480,7 @@ func (h *Host) StartPrepared(rawRequirement string) error {
 	h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM",
 		Summary: fmt.Sprintf("Writing started (planner: %s — %s)", decision.Planner, decision.Reason), Level: "info"})
 	if !h.startEngine(&flow.Instruction{Agent: decision.Planner, Task: decision.Task, Reason: decision.Reason}) {
-		return fmt.Errorf("Engine is already running or stopping, cannot start new book")
+		return fmt.Errorf("engine is already running or stopping, cannot start new book: %w", ErrEngineRunning)
 	}
 	return nil
 }
@@ -472,11 +502,11 @@ func (h *Host) refuseNewBookOverExisting() error {
 		return err
 	}
 	if book == nil {
-		return fmt.Errorf("output directory contains chapters but no book metadata")
+		return fmt.Errorf("output directory contains chapters but no book metadata: %w", ErrBookAlreadyExists)
 	}
 	name := book.Title
-	return fmt.Errorf("输出目录已有《%s》的 %d 章创作进度，新建会重置其进度与检查点：续写请走恢复入口（重启应用自动恢复），新书请更换输出目录",
-		name, len(progress.CompletedChapters))
+	return fmt.Errorf("%w: output directory already contains %d chapter(s) of %q; starting a new book would reset progress and checkpoints (resume to continue, or switch output directory)",
+		ErrBookAlreadyExists, len(progress.CompletedChapters), name)
 }
 
 // refuseOverUnfinishedImport 是跨重启门禁：存在未完成导入工作区时，禁止普通 Engine
@@ -484,10 +514,10 @@ func (h *Host) refuseNewBookOverExisting() error {
 func (h *Host) refuseOverUnfinishedImport() error {
 	active, done, err := imp.ResumeStatus(h.store)
 	if err != nil {
-		return fmt.Errorf("导入状态读取失败，已阻止普通创作覆盖现有工件：%w", err)
+		return fmt.Errorf("failed to read import state; refusing to overwrite existing artifacts: %w", err)
 	}
 	if active && !done {
-		return errors.New("存在未完成的外部小说导入，请先执行 /import 恢复完成后再继续创作")
+		return fmt.Errorf("an external novel import is unfinished; run /import to finish before continuing: %w", ErrImportPending)
 	}
 	return nil
 }
@@ -534,14 +564,14 @@ func (h *Host) Reopen(direction string) error {
 	switch {
 	case h.lifecycle == lifecycleRunning:
 		h.mu.Unlock()
-		return fmt.Errorf("writing engine is currently running, no need to reopen")
+		return fmt.Errorf("writing engine is currently running, no need to reopen: %w", ErrEngineRunning)
 	case h.cocreating:
 		h.mu.Unlock()
-		return fmt.Errorf("stage co-creation in progress; please finish co-creation first")
+		return fmt.Errorf("stage co-creation in progress; please finish co-creation first: %w", ErrCoCreateInProgress)
 	case h.exclusive != "":
 		ex := h.exclusive
 		h.mu.Unlock()
-		return fmt.Errorf("%s in progress; please finish it before reopening", ex)
+		return fmt.Errorf("%s in progress; please finish it before reopening: %w", ex, ErrExclusiveJobInProgress)
 	}
 	h.mu.Unlock()
 	if err := h.requireCleanChapters(); err != nil {
@@ -569,16 +599,16 @@ func (h *Host) Resume() (string, error) {
 	h.mu.Lock()
 	if h.lifecycle == lifecycleRunning {
 		h.mu.Unlock()
-		return "", fmt.Errorf("already running")
+		return "", fmt.Errorf("already running: %w", ErrEngineRunning)
 	}
 	if h.cocreating {
 		h.mu.Unlock()
-		return "", fmt.Errorf("stage co-creation in progress; please finish co-creation first")
+		return "", fmt.Errorf("stage co-creation in progress; please finish co-creation first: %w", ErrCoCreateInProgress)
 	}
 	if h.exclusive != "" {
 		ex := h.exclusive
 		h.mu.Unlock()
-		return "", fmt.Errorf("%s in progress; please finish it before resuming writing", ex)
+		return "", fmt.Errorf("%s in progress; please finish it before resuming writing: %w", ex, ErrExclusiveJobInProgress)
 	}
 	h.mu.Unlock()
 	label, err := resumeLabel(h.store)
@@ -595,9 +625,9 @@ func (h *Host) Resume() (string, error) {
 		return "", err
 	}
 
-	h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Summary: "恢复创作: " + label, Level: "info"})
+	h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Summary: "Resumed writing: " + label, Level: "info"})
 	for _, w := range h.store.CheckConsistency() {
-		h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Summary: "一致性告警: " + w, Level: "warn"})
+		h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Summary: "Consistency warning: " + w, Level: "warn"})
 	}
 	// 确保用户规则快照存在；已有则廉价读取。
 	h.ensureUserRules()
@@ -608,7 +638,7 @@ func (h *Host) Resume() (string, error) {
 	// restart=true 拉起引擎。无待处理干预 → 直接续跑。
 	meta, err := h.store.RunMeta.Load()
 	if err != nil {
-		return label, fmt.Errorf("读取待处理干预: %w", err)
+		return label, fmt.Errorf("read pending intervention: %w", err)
 	}
 	if meta != nil && meta.PendingSteer != "" {
 		if err := h.doIntervention(meta.PendingSteer, true); err != nil {
@@ -617,7 +647,7 @@ func (h *Host) Resume() (string, error) {
 	} else {
 		// 只恢复事实,不恢复会话(RFC §6):Engine 从 store 重算路由续跑。
 		if !h.startEngine(nil) {
-			return label, fmt.Errorf("Engine 正在完成上一轮停止，请稍后重试恢复")
+			return label, fmt.Errorf("engine is still stopping from the previous run; retry resume shortly: %w", ErrEngineRunning)
 		}
 	}
 	// lifecycle 由 startEngine / runEnded 管理,此处不再覆写——
@@ -626,8 +656,13 @@ func (h *Host) Resume() (string, error) {
 }
 
 // handleIntervention 适配 Engine 的无返回值重询回调；错误已由 doIntervention 发出事件。
-func (h *Host) handleIntervention(text string) {
-	_ = h.doIntervention(text, false)
+func (h *Host) handleIntervention(text string, stopAfterRevision bool) {
+	_ = h.doInterventionWithOptions(text, false, SteerOptions{StopAfterRevision: stopAfterRevision})
+}
+
+// SteerOptions configures optional deterministic behavior on SteerWithOptions.
+type SteerOptions struct {
+	StopAfterRevision bool
 }
 
 // doIntervention 是用户干预的统一裁定路径:Collect → Decide → 执行。
@@ -635,27 +670,31 @@ func (h *Host) handleIntervention(text string) {
 // (hold/reopen/dispatch)引擎运行中排队边界提交、停机时立即执行。
 // restart=true(Continue 语义)时干预处理完确保引擎运行。
 func (h *Host) doIntervention(text string, restart bool) error {
+	return h.doInterventionWithOptions(text, restart, SteerOptions{})
+}
+
+func (h *Host) doInterventionWithOptions(text string, restart bool, opts SteerOptions) error {
 	h.interMu.Lock()
 	defer h.interMu.Unlock()
 
 	// 崩溃保护:裁定前先持久化(PendingSteer),成功应用或已当面回显失败后原子清除
 	// (ClearHandledSteer 同时复位 FlowSteering)。裁定期间崩溃 → 下次 Resume 重放。
 	if err := h.store.RunMeta.SetPendingSteer(text); err != nil {
-		wrapped := fmt.Errorf("干预持久化失败，已停止裁定: %w", err)
+		wrapped := fmt.Errorf("failed to persist intervention; decision aborted: %w", err)
 		h.emitEvent(Event{Time: time.Now(), Category: "ERROR", Agent: "arbiter",
 			Summary: wrapped.Error(), Detail: wrapped.Error(), Level: "error"})
 		return wrapped
 	}
 	clearPending := func() error {
 		if err := h.store.ClearHandledSteer(); err != nil {
-			return fmt.Errorf("清除已处理干预失败: %w", err)
+			return fmt.Errorf("failed to clear handled intervention: %w", err)
 		}
 		return nil
 	}
 
 	facts, err := arbiter.CollectInterventionFacts(h.store)
 	if err != nil {
-		wrapped := fmt.Errorf("收集干预事实失败，未调用 Arbiter: %w", err)
+		wrapped := fmt.Errorf("failed to collect intervention facts; arbiter not called: %w", err)
 		h.emitEvent(Event{Time: time.Now(), Category: "ERROR", Agent: "arbiter",
 			Summary: wrapped.Error(), Detail: wrapped.Error(), Level: "error"})
 		return wrapped
@@ -663,7 +702,7 @@ func (h *Host) doIntervention(text string, restart bool) error {
 	facts.Running = h.engine.isRunning()
 
 	start := time.Now()
-	decision, derr := runObservedDecision(h.observer, "用户干预裁定", func() (arbiter.InterventionDecision, error) {
+	decision, derr := runObservedDecision(h.observer, "User intervention decision", func() (arbiter.InterventionDecision, error) {
 		return arbiter.DecideIntervention(h.runCtx, h.arbiterModel(),
 			h.bundle.Prompts.ArbiterIntervention, facts, text)
 	})
@@ -684,7 +723,7 @@ func (h *Host) doIntervention(text string, restart bool) error {
 		rec.Error = derr.Error()
 	}
 	if _, err := h.store.Decisions.Append(rec); err != nil {
-		wrapped := fmt.Errorf("干预裁定审计落盘失败，拒绝执行动作: %w", err)
+		wrapped := fmt.Errorf("failed to persist intervention decision audit; refusing to execute action: %w", err)
 		h.emitEvent(Event{Time: time.Now(), Category: "ERROR", Agent: "arbiter",
 			Summary: wrapped.Error(), Detail: wrapped.Error(), Level: "error"})
 		return wrapped
@@ -696,12 +735,12 @@ func (h *Host) doIntervention(text string, restart bool) error {
 		// 已当面告知 → 清除 pending(否则下次 Resume 会自动重放同一条失败干预)。
 		h.emitEvent(newInterventionFailureEvent(derr))
 		if err := clearPending(); err != nil {
-			return fmt.Errorf("%v；%w", derr, err)
+			return fmt.Errorf("%v; %w", derr, err)
 		}
 		return derr
 	}
 
-	h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Summary: "裁定: " + decision.Reason, Level: "info"})
+	h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Summary: "Decision: " + decision.Reason, Level: "info"})
 	if decision.Answer != "" {
 		h.emitEvent(Event{Time: time.Now(), Category: "ANSWER", Agent: "arbiter", Summary: decision.Answer, Detail: decision.Answer, Level: "info"})
 	}
@@ -710,20 +749,40 @@ func (h *Host) doIntervention(text string, restart bool) error {
 	var actionErr error
 	if decision.Rules != "" {
 		if snap, _, err := h.userRules.AddRuntimeRule(h.runCtx, decision.Rules); err != nil {
-			h.emitEvent(Event{Time: time.Now(), Category: "ERROR", Summary: "写作规则落盘失败: " + err.Error(), Level: "error"})
+			h.emitEvent(Event{Time: time.Now(), Category: "ERROR", Summary: "Failed to persist writing rules: " + err.Error(), Level: "error"})
 			actionErr = err
 		} else if snap != nil {
-			h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Summary: "写作规则已更新并持久化", Level: "info"})
+			h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Summary: "Writing rules updated and saved", Level: "info"})
 		}
 	}
 
-	if decision.Hold != nil || decision.Reopen != nil || decision.Dispatch != nil {
-		op := controlOp{hold: decision.Hold, reopen: decision.Reopen, dispatch: decision.Dispatch, text: text, facts: facts}
+	hold := decision.Hold
+	canHoldAfterRevision := (domain.Phase(facts.Phase) == domain.PhaseWriting && (decision.Dispatch != nil || decision.Reopen != nil)) ||
+		(domain.Phase(facts.Phase) == domain.PhaseComplete && decision.Reopen != nil)
+	if opts.StopAfterRevision && hold == nil && canHoldAfterRevision {
+		if meta, metaErr := h.store.RunMeta.Load(); metaErr == nil && meta != nil &&
+			meta.AdvanceMode == domain.ChapterAdvanceAuto && meta.AdvanceHold == nil {
+			hold = &arbiter.AdvanceHoldOp{
+				After:  domain.AdvanceHoldAfterRewritesDrained,
+				Reason: "sau khi AI sửa xong chương",
+			}
+		}
+	}
+
+	if hold != nil || decision.Reopen != nil || decision.Dispatch != nil {
+		op := controlOp{
+			hold:              hold,
+			reopen:            decision.Reopen,
+			dispatch:          decision.Dispatch,
+			text:              text,
+			facts:             facts,
+			stopAfterRevision: opts.StopAfterRevision,
+		}
 		if !h.engine.enqueue(op) {
 			// 引擎未运行:立即执行;持久化失败 → 保留 PendingSteer,恢复时重放整条干预。
 			if err := h.engine.applyControlOp(context.Background(), op); err != nil {
 				h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Level: "warn",
-					Summary: "干预动作执行失败,已保留;恢复/继续时将自动重试"})
+					Summary: "Intervention action failed, retained and will retry on resume"})
 				return err
 			}
 			// reopen/dispatch 表达了继续创作的意图,拉起引擎。
@@ -735,7 +794,7 @@ func (h *Host) doIntervention(text string, restart bool) error {
 	if actionErr != nil {
 		// 保留 PendingSteer:恢复/继续时整条重放重新裁定。
 		h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Level: "warn",
-			Summary: "部分干预动作未成功,干预已保留;恢复/继续时自动重试"})
+			Summary: "Some intervention actions failed, retained and will retry on resume"})
 		return actionErr
 	}
 	// 动作已成功应用/入队,清除崩溃保护(入队后引擎侧失败或退出竞态由 engine
@@ -754,8 +813,8 @@ func (h *Host) doIntervention(text string, restart bool) error {
 		if !h.startEngine(nil) {
 			// 此时干预动作已生效并清除 PendingSteer，只是引擎未能立即拉起——不能谎称"已保存"。
 			h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Level: "warn",
-				Summary: "干预已生效，但 Engine 未能立即续跑；请稍后在输入框继续或重启应用恢复"})
-			return fmt.Errorf("干预已生效，但 Engine 未能立即续跑")
+				Summary: "Intervention applied, but the engine could not resume immediately; continue later or restart to resume"})
+			return fmt.Errorf("intervention applied, but the engine could not resume immediately: %w", ErrEngineRunning)
 		}
 	}
 	return nil
@@ -767,7 +826,7 @@ func newInterventionFailureEvent(err error) Event {
 		Time:     time.Now(),
 		Category: "ERROR",
 		Agent:    "arbiter",
-		Summary:  "干预裁定失败：" + detail + "（未做任何修改）",
+		Summary:  "Intervention decision failed: " + detail + " (no changes made)",
 		Detail:   detail,
 		Kind:     errorKind(err, detail),
 		Level:    "error",
@@ -788,13 +847,13 @@ func (h *Host) Continue(text string) error {
 	h.mu.Lock()
 	if h.cocreating {
 		h.mu.Unlock()
-		return fmt.Errorf("stage co-creation in progress; please finish co-creation first")
+		return fmt.Errorf("stage co-creation in progress; please finish co-creation first: %w", ErrCoCreateInProgress)
 	}
 	if h.exclusive != "" {
 		ex := h.exclusive
 		h.mu.Unlock()
 		// 独占作业期间必须在裁定前挡住：否则 Arbiter 已改 PendingSteer/规则/控制态，引擎才被门禁拦下。
-		return fmt.Errorf("%s in progress; please finish it before continuing writing", ex)
+		return fmt.Errorf("%s in progress; please finish it before continuing writing: %w", ex, ErrExclusiveJobInProgress)
 	}
 	h.mu.Unlock()
 	if err := h.requireCleanChapters(); err != nil {
@@ -809,7 +868,7 @@ func (h *Host) Continue(text string) error {
 		return h.doIntervention(text, true)
 	})
 	if !launched {
-		return fmt.Errorf("Host is closing, cannot continue writing")
+		return fmt.Errorf("host is closing, cannot continue writing: %w", ErrHostClosing)
 	}
 	return err
 }
@@ -846,13 +905,13 @@ func (h *Host) AdvanceOneChapter() error {
 	running, cocreating, ex := h.lifecycle == lifecycleRunning, h.cocreating, h.exclusive
 	h.mu.Unlock()
 	if running || h.engine.isRunning() {
-		return fmt.Errorf("writing is currently running or pausing, please retry /next later")
+		return fmt.Errorf("writing is currently running or pausing, please retry /next later: %w", ErrEngineRunning)
 	}
 	if cocreating {
-		return fmt.Errorf("stage co-creation in progress; please finish co-creation first")
+		return fmt.Errorf("stage co-creation in progress; please finish co-creation first: %w", ErrCoCreateInProgress)
 	}
 	if ex != "" {
-		return fmt.Errorf("%s in progress; please finish it before running /next", ex)
+		return fmt.Errorf("%s in progress; please finish it before running /next: %w", ex, ErrExclusiveJobInProgress)
 	}
 	if err := h.requireCleanChapters(); err != nil {
 		return err
@@ -862,13 +921,13 @@ func (h *Host) AdvanceOneChapter() error {
 		return err
 	}
 	if meta == nil {
-		return fmt.Errorf("RunMeta 未初始化")
+		return fmt.Errorf("RunMeta is not initialized")
 	}
 	if meta.AdvanceMode != domain.ChapterAdvanceReview {
-		return fmt.Errorf("/next 仅用于逐章验收模式，请先执行 /review on")
+		return fmt.Errorf("/next is only available in chapter review mode; enable /review on first: %w", ErrNotReviewMode)
 	}
 	if meta.AdvanceHold != nil {
-		return fmt.Errorf("仍有一次性暂停意图待处理（%s），请先恢复或完成当前干预", meta.AdvanceHold.Reason)
+		return fmt.Errorf("a one-time pause hold is still active (%s); resume or finish the current intervention first: %w", meta.AdvanceHold.Reason, ErrAdvanceHoldActive)
 	}
 	if err := h.budget.Refuse(); err != nil {
 		return err
@@ -882,21 +941,21 @@ func (h *Host) AdvanceOneChapter() error {
 		if progress != nil {
 			phase = string(progress.Phase)
 		}
-		return fmt.Errorf("当前阶段不能授权新章（phase=%s）", phase)
+		return fmt.Errorf("cannot authorize a new chapter in current phase (phase=%s): %w", phase, ErrNotInWritingPhase)
 	}
 	target := progress.NextChapter()
 	if target <= 0 {
-		return fmt.Errorf("无法从当前进度推导下一章")
+		return fmt.Errorf("cannot determine next chapter from current progress")
 	}
 	if err := h.store.RunMeta.GrantAdvancePermit(target); err != nil {
 		return err
 	}
 	h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM",
-		Summary: fmt.Sprintf("已放行第 %d 章；该章提交后会先完成必要的评审与弧/卷结构维护，再次等待放行", target), Level: "info"})
+		Summary: fmt.Sprintf("Approved chapter %d; after commit, required reviews and arc/volume maintenance will run before waiting for the next approval", target), Level: "info"})
 	h.refreshWriterRestore()
 	if !h.startEngine(nil) {
 		// 许可按章节号持久化且同目标幂等，调用方稍后重试不会重复授权。
-		return fmt.Errorf("章节许可已保存，但 Engine 仍在完成上一轮停止；请稍后重试 /next")
+		return fmt.Errorf("chapter permit saved, but the engine is still stopping from the previous run; retry /next shortly: %w", ErrEngineRunning)
 	}
 	return nil
 }
@@ -904,19 +963,24 @@ func (h *Host) AdvanceOneChapter() error {
 // Steer 提交用户干预（运行中随时可用；停机时裁定后视动作决定是否拉起引擎）。
 // TUI 通过 tea.Cmd 等待结果，因此能收到真实裁定/持久化错误而不会阻塞界面。
 func (h *Host) Steer(text string) error {
+	return h.SteerWithOptions(text, SteerOptions{})
+}
+
+// SteerWithOptions submits user intervention with optional deterministic flags.
+func (h *Host) SteerWithOptions(text string, opts SteerOptions) error {
 	err, launched := h.runAsync(func() error {
-		h.emitEvent(Event{Time: time.Now(), Category: "USER", Summary: "[用户干预] " + text, Level: "info"})
-		return h.doIntervention(text, false)
+		h.emitEvent(Event{Time: time.Now(), Category: "USER", Summary: "[Intervention] " + text, Level: "info"})
+		return h.doInterventionWithOptions(text, false, opts)
 	})
 	if !launched {
-		return fmt.Errorf("Host 正在关闭，不能提交干预")
+		return fmt.Errorf("host is closing, cannot submit intervention: %w", ErrHostClosing)
 	}
 	return err
 }
 
 // Abort 暂停当前引擎循环。
 func (h *Host) Abort() bool {
-	return h.abortWithEvent("用户手动暂停当前创作", "warn")
+	return h.abortWithEvent("Paused manually", "warn")
 }
 
 // abortWithEvent 以指定原因事件执行暂停。预算停机与手动暂停共用同一停机机制，
@@ -972,7 +1036,7 @@ func (h *Host) Close() {
 		}
 		h.usage.WaitAutoSave()
 		if err := h.usage.SaveNow(); err != nil {
-			slog.Warn("usage 退出前落盘失败", "module", "usage", "err", err)
+			slog.Warn("Failed to persist usage before exit", "module", "usage", "err", err)
 		}
 		h.closeOutputChannels()
 		if err := h.bookLease.Close(); err != nil {
@@ -1004,7 +1068,7 @@ func (h *Host) runEnded() {
 		}
 		h.mu.Unlock()
 		h.emitEvent(Event{Time: time.Now(), Category: "ERROR", Level: "error",
-			Summary: "引擎结束时读取进度失败: " + err.Error()})
+			Summary: "Failed to read progress at engine completion: " + err.Error()})
 		select {
 		case h.done <- struct{}{}:
 		default:
@@ -1041,7 +1105,7 @@ func (h *Host) runEnded() {
 		h.mu.Unlock()
 		h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Summary: summary, Level: "success"})
 		h.notifier.Send(notify.Notification{
-			Kind: notify.KindRunEnd, Level: "info", Title: "ainovel: 创作完成",
+			Kind: notify.KindRunEnd, Level: "info", Title: "ainovel: writing complete",
 			Body: h.runEndBody("", summary),
 		})
 	} else {
@@ -1059,10 +1123,10 @@ func (h *Host) runEnded() {
 		}
 		h.mu.Unlock()
 		if wasRunning {
-			summary := fmt.Sprintf("引擎停止 (已完成 %d 章)", completed)
+			summary := fmt.Sprintf("Engine stopped (%d chapter(s) completed)", completed)
 			h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Summary: summary, Level: "warn"})
 			h.notifier.Send(notify.Notification{
-				Kind: notify.KindRunEnd, Level: "warn", Title: "ainovel: 创作停止",
+				Kind: notify.KindRunEnd, Level: "warn", Title: "ainovel: writing stopped",
 				Body: h.runEndBody(title, summary),
 			})
 		}
@@ -1077,11 +1141,11 @@ func (h *Host) runEnded() {
 // runEndBody 组装 run_end 通知正文：书名 + 进度摘要 + 累计花费。
 func (h *Host) runEndBody(title, summary string) string {
 	if name := strings.TrimSpace(title); name != "" {
-		summary = "《" + name + "》" + summary
+		summary = name + ": " + summary
 	}
 	cost, _, _, _, _ := h.usage.Totals()
 	if cost > 0 {
-		summary += fmt.Sprintf(" · 花费 $%.2f", cost)
+		summary += fmt.Sprintf(" · cost $%.2f", cost)
 	}
 	return summary
 }
@@ -1207,6 +1271,7 @@ func (h *Host) Snapshot() UISnapshot {
 		})
 	}
 
+	_, _, costEstimated := modelreg.DefaultRegistry().ResolveWithMeta(model)
 	snap := UISnapshot{
 		Provider:               provider,
 		ModelName:              model,
@@ -1216,12 +1281,14 @@ func (h *Host) Snapshot() UISnapshot {
 		Language:               language,
 		RuntimeState:           string(state),
 		IsRunning:              state == lifecycleRunning,
+		ServerStartedAt:        h.startedAt.UTC().Format(time.RFC3339),
 		TotalInputTokens:       tokIn,
 		TotalOutputTokens:      tokOut,
 		TotalCacheReadTokens:   cacheRead,
 		TotalCacheWriteTokens:  cacheWrite,
 		TotalCostUSD:           cost,
 		TotalSavedUSD:          saved,
+		CostEstimated:          costEstimated,
 		BudgetLimitUSD:         h.budget.Limit(),
 		OverallCacheCapable:    overallCapable,
 		OverallRecentCacheRead: recentRead,
@@ -1250,7 +1317,7 @@ func (h *Host) Snapshot() UISnapshot {
 		snap.RewriteReason = progress.RewriteReason
 		snap.Layered = progress.Layered
 		if progress.CurrentVolume > 0 {
-			snap.CurrentVolumeArc = fmt.Sprintf("第%d卷·第%d弧", progress.CurrentVolume, progress.CurrentArc)
+			snap.CurrentVolumeArc = fmt.Sprintf("Vol %d · Arc %d", progress.CurrentVolume, progress.CurrentArc)
 		}
 	}
 	if meta, _ := h.store.RunMeta.Load(); meta != nil {
@@ -1294,7 +1361,7 @@ func (h *Host) fillDetails(snap *UISnapshot, progress *domain.Progress) {
 			if _, ok := completed[e.Chapter]; ok {
 				committedTitle, err := h.store.Summaries.LoadSummaryTitle(e.Chapter)
 				if err != nil {
-					slog.Warn("章节标题投影失败", "module", "host.snapshot", "chapter", e.Chapter, "err", err)
+					slog.Warn("Chapter title projection failed", "module", "host.snapshot", "chapter", e.Chapter, "err", err)
 				} else if strings.TrimSpace(committedTitle) != "" {
 					title = committedTitle
 				}
@@ -1345,16 +1412,16 @@ func (h *Host) fillDetails(snap *UISnapshot, progress *domain.Progress) {
 	if progress != nil && len(progress.CompletedChapters) > 0 {
 		lastCh := progress.CompletedChapters[len(progress.CompletedChapters)-1]
 		wc := progress.ChapterWordCounts[lastCh]
-		snap.LastCommitSummary = fmt.Sprintf("第%d章 %d字", lastCh, wc)
+		snap.LastCommitSummary = fmt.Sprintf("Ch %d · %d chars", lastCh, wc)
 	}
 	currentCh := 1
 	if progress != nil && len(progress.CompletedChapters) > 0 {
 		currentCh = progress.CompletedChapters[len(progress.CompletedChapters)-1]
 	}
 	if review, err := h.store.World.LoadLastReview(currentCh); err == nil && review != nil {
-		snap.LastReviewSummary = fmt.Sprintf("verdict=%s %d个问题", review.Verdict, len(review.Issues))
+		snap.LastReviewSummary = fmt.Sprintf("verdict=%s %d issue(s)", review.Verdict, len(review.Issues))
 		if len(review.AffectedChapters) > 0 {
-			snap.LastReviewSummary += fmt.Sprintf(" 影响%v", review.AffectedChapters)
+			snap.LastReviewSummary += fmt.Sprintf(" affected=%v", review.AffectedChapters)
 		}
 	}
 	if cp := h.store.Checkpoints.LatestGlobal(); cp != nil {
@@ -1432,8 +1499,10 @@ func (h *Host) SwitchModel(role, provider, model string) error {
 	}
 	// 换模型不改动已存的推理强度意图：只在下发时按新模型能力钳制。
 	if h.configPath != "" {
-		if err := bootstrap.SaveConfig(h.configPath, h.cfg); err != nil {
-			slog.Warn("保存配置失败", "module", "host", "err", err)
+		toSave := bootstrap.CloneConfig(h.cfg)
+		toSave.Language = h.globalLanguage
+		if err := bootstrap.SaveConfig(h.configPath, toSave); err != nil {
+			slog.Warn("Failed to save config", "module", "host", "err", err)
 		}
 	}
 	h.applyThinkingLocked(role)
@@ -1522,8 +1591,10 @@ func (h *Host) SetRoleThinking(role, level string) error {
 		h.cfg.Roles[role] = rc
 	}
 	if h.configPath != "" {
-		if err := bootstrap.SaveConfig(h.configPath, h.cfg); err != nil {
-			slog.Warn("保存配置失败", "module", "host", "err", err)
+		toSave := bootstrap.CloneConfig(h.cfg)
+		toSave.Language = h.globalLanguage
+		if err := bootstrap.SaveConfig(h.configPath, toSave); err != nil {
+			slog.Warn("Failed to save config", "module", "host", "err", err)
 		}
 	}
 
@@ -1574,7 +1645,7 @@ func (h *Host) StageCoCreateStream(ctx context.Context, history []CoCreateMessag
 // 只贴 [阶段规划] 事实标记 + 中性陈述，不写死"怎么落地"——具体路由（compass / architect /
 // user_rules）交给 arbiter-intervention.md 的「阶段规划」判据，避免与 prompt 形成第二真相源、
 // 也不堵死风格类要求走 user_rules（守"分类裁定归 LLM"）。Continue 再叠加 [用户干预] 前缀。
-const stagePlanPrefix = "[阶段规划] 我暂停创作，和共创助手一起梳理了下面的后续方向，请按你的干预分类裁定如何落地，然后继续创作。后续方向如下：\n\n"
+const stagePlanPrefix = "[Stage Plan] I paused writing and worked with the co-creation assistant to outline the following next-stage direction. Triage how to apply it according to your intervention rules, then continue writing:\n\n"
 
 // PauseForCoCreate 进入阶段共创：置共创占用标记，运行中则一并暂停 Engine。
 // 返回 false 表示无法进入（全书已完成或已在共创中），调用方忽略即可。
@@ -1594,9 +1665,9 @@ func (h *Host) PauseForCoCreate() bool {
 	// While running, reuse abortWithEvent (running -> paused, Abort, and event), matching manual
 	// 暂停同序、不另抄一遍；已停止（idle/paused）只置标记，规划完经 Continue 续跑。
 	if running {
-		h.abortWithEvent("进入阶段共创，创作已暂停", "info")
+		h.abortWithEvent("Entered stage co-creation; writing paused", "info")
 	} else {
-		h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Summary: "进入阶段共创", Level: "info"})
+		h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Summary: "Entered stage co-creation", Level: "info"})
 	}
 	return true
 }
@@ -1706,10 +1777,10 @@ func (h *Host) SyncChapterRevisions(ctx context.Context) (*revision.Result, erro
 func (h *Host) requireCleanChapters() error {
 	chapters, err := h.CheckChapterRevisions()
 	if err != nil {
-		return fmt.Errorf("check external chapter revisions: %w", err)
+		return fmt.Errorf("check external chapter revisions: %w: %w", ErrRevisionCheckFailed, err)
 	}
 	if len(chapters) > 0 {
-		return fmt.Errorf("external chapter edits detected: %v; run /sync first", chapters)
+		return fmt.Errorf("%w: external chapter edits detected: %v; run /sync first", ErrUnsyncedChapters, chapters)
 	}
 	return nil
 }
@@ -1724,7 +1795,7 @@ func (h *Host) ImportFrom(ctx context.Context, opts imp.Options) (<-chan imp.Eve
 	if err := h.budget.Refuse(); err != nil {
 		return nil, err
 	}
-	if err := h.acquireExclusive("导入"); err != nil {
+	if err := h.acquireExclusive("import"); err != nil {
 		return nil, err
 	}
 	// 登记取消函数：预算硬停/手动暂停经 abortWithEvent 取消导入自己的 context
@@ -1769,7 +1840,7 @@ func (h *Host) importCaller(fn string) imp.Caller {
 		role = "architect"
 	}
 	model := h.models.ForRoleWithFailover(role, func(ev bootstrap.FailoverEvent) {
-		slog.Warn("导入 provider 切换", "module", "import", "role", ev.Role,
+		slog.Warn("Import provider failover", "module", "import", "role", ev.Role,
 			"reason", ev.Reason,
 			"from", fmt.Sprintf("%s/%s", ev.FromProvider, ev.FromModel),
 			"to", fmt.Sprintf("%s/%s", ev.ToProvider, ev.ToModel),
@@ -1802,7 +1873,7 @@ func (h *Host) importModelRuntime(role string, model agentcore.ChatModel) imp.Mo
 
 // Simulate 读取 simulate 目录并生成或增量更新仿写画像。
 func (h *Host) Simulate(ctx context.Context) (<-chan sim.Event, error) {
-	if err := h.acquireExclusive("生成仿写画像"); err != nil {
+	if err := h.acquireExclusive("style simulation"); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -1833,7 +1904,7 @@ func (h *Host) Simulate(ctx context.Context) (<-chan sim.Event, error) {
 
 // ImportSimulationProfile 导入此前生成的仿写画像。
 func (h *Host) ImportSimulationProfile(ctx context.Context, path string) (<-chan sim.Event, error) {
-	if err := h.acquireExclusive("导入仿写画像"); err != nil {
+	if err := h.acquireExclusive("style profile import"); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -1856,13 +1927,13 @@ func (h *Host) acquireExclusive(action string) error {
 	defer h.mu.Unlock()
 	switch {
 	case h.closing:
-		return fmt.Errorf("Host is closing, cannot %s", action)
+		return fmt.Errorf("host is closing, cannot %s: %w", action, ErrHostClosing)
 	case h.lifecycle == lifecycleRunning || h.engine.isRunning():
-		return fmt.Errorf("writing engine is running or stopping, please wait before %s", action)
+		return fmt.Errorf("writing engine is running or stopping, please wait before %s: %w", action, ErrEngineRunning)
 	case h.cocreating:
-		return fmt.Errorf("stage co-creation in progress; please finish co-creation before %s", action)
+		return fmt.Errorf("stage co-creation in progress; please finish co-creation before %s: %w", action, ErrCoCreateInProgress)
 	case h.exclusive != "":
-		return fmt.Errorf("%s in progress; please finish it before %s", h.exclusive, action)
+		return fmt.Errorf("%s in progress; please finish it before %s: %w", h.exclusive, action, ErrExclusiveJobInProgress)
 	}
 	h.exclusive = action
 	return nil
@@ -1973,7 +2044,7 @@ func (h *Host) continueAfterImport(opts imp.Options) bool {
 		in, err := imp.OpenWorkspace(h.store.Dir()).LoadIntent()
 		if err != nil {
 			h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Level: "warn",
-				Summary: "导入已完成，但自动接力意图读取失败：" + err.Error()})
+				Summary: "Import completed, but failed to read auto-continue intent: " + err.Error()})
 		} else if in != nil {
 			want = in.ContinueAfterImport
 		}
@@ -1983,18 +2054,18 @@ func (h *Host) continueAfterImport(opts imp.Options) bool {
 	}
 	meta, err := h.store.RunMeta.Load()
 	if err != nil || meta == nil {
-		slog.Warn("导入自动接力读取 RunMeta 失败", "module", "host", "err", err)
+		slog.Warn("Failed to read RunMeta for import auto-continue", "module", "host", "err", err)
 		return false
 	}
 	if meta.AdvanceMode != domain.ChapterAdvanceAuto {
 		h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Level: "info",
-			Summary: "导入完成；当前为逐章验收模式，输入继续或 /next 接力续写"})
+			Summary: "Import complete; chapter review mode is active — continue or run /next to proceed"})
 		return false
 	}
-	h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Level: "info", Summary: "导入完成，自动接力续写"})
+	h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Level: "info", Summary: "Import complete; resuming automatically"})
 	if !h.startEngine(nil) {
 		h.emitEvent(Event{Time: time.Now(), Category: "SYSTEM", Level: "warn",
-			Summary: "自动接力启动失败，请输入继续指令手动恢复"})
+			Summary: "Auto-resume after import failed; continue manually to resume"})
 		return false
 	}
 	return true

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { createBrowserRouter, RouterProvider } from 'react-router-dom'
 import { getSetupStatus } from './api/client'
 import { I18nProvider } from './i18n/I18nContext'
 import { Dashboard } from './routes/Dashboard'
@@ -6,6 +7,9 @@ import { Onboarding } from './routes/Onboarding'
 import { SSEProvider } from './state/SSEProvider'
 
 type SetupState = 'checking' | 'needed' | 'ready'
+
+// Data router enables useBlocker so unsaved chapter edits also guard browser Back/Forward.
+const router = createBrowserRouter([{ path: '*', element: <Dashboard /> }])
 
 // Root gate: decide onboarding vs. dashboard from GET /api/setup/status before mounting the
 // SSEProvider (connecting /api/events against an unattached runtime would just 503-loop).
@@ -34,7 +38,7 @@ function App() {
   return (
     <I18nProvider>
       <SSEProvider>
-        <Dashboard />
+        <RouterProvider router={router} />
       </SSEProvider>
     </I18nProvider>
   )

@@ -21,21 +21,34 @@ import (
 
 const maxImportBytes = 64 << 20
 
+type modelRenameRequest struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
 type modelDraftRequest struct {
 	Provider     string                  `json:"provider"`
 	Type         string                  `json:"type"`
 	API          string                  `json:"api"`
 	BaseURL      string                  `json:"baseURL"`
 	Models       []bootstrap.ModelConfig `json:"models"`
+	Renames      []modelRenameRequest    `json:"renames,omitempty"`
 	APIKeyAction host.APIKeyAction       `json:"apiKeyAction"`
 	APIKey       string                  `json:"apiKey"`
 	TestModel    string                  `json:"testModel"`
 }
 
 func (r modelDraftRequest) hostDraft() host.ModelConfigurationDraft {
+	var renames []host.ModelRename
+	if len(r.Renames) > 0 {
+		renames = make([]host.ModelRename, 0, len(r.Renames))
+		for _, item := range r.Renames {
+			renames = append(renames, host.ModelRename{From: item.From, To: item.To})
+		}
+	}
 	return host.ModelConfigurationDraft{
 		Provider: r.Provider, Type: r.Type, API: r.API, BaseURL: r.BaseURL,
-		Models: r.Models, APIKeyAction: r.APIKeyAction, APIKey: r.APIKey,
+		Models: r.Models, Renames: renames, APIKeyAction: r.APIKeyAction, APIKey: r.APIKey,
 	}
 }
 
@@ -57,6 +70,61 @@ func (s *Server) handleConfigureProvider(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, rt.ModelConfiguration())
 }
 
+type applySettingsPayload struct {
+	AdvanceMode        *string                          `json:"advanceMode,omitempty"`
+	BookLanguage       *string                          `json:"bookLanguage,omitempty"`
+	Style              *string                          `json:"style,omitempty"`
+	ReasoningEffort    *string                          `json:"reasoningEffort,omitempty"`
+	ContextWindow      *int                             `json:"contextWindow,omitempty"`
+	DefaultSelection   *host.ModelSelection             `json:"defaultSelection,omitempty"`
+	Roles              *map[string]bootstrap.RoleConfig `json:"roles,omitempty"`
+	Budget             *bootstrap.BudgetConfig          `json:"budget,omitempty"`
+	Notify             *bootstrap.NotifyConfig          `json:"notify,omitempty"`
+	DisableUpdateCheck *bool                            `json:"disableUpdateCheck,omitempty"`
+	Providers          []modelDraftRequest              `json:"providers,omitempty"`
+	Reassignments      []host.ModelReassignment         `json:"reassignments,omitempty"`
+}
+
+func (s *Server) handleApplySettings(w http.ResponseWriter, r *http.Request) {
+	rt, ok := s.rt()
+	if !ok {
+		writeSetupRequired(w)
+		return
+	}
+	var req applySettingsPayload
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	providers := make([]host.ModelConfigurationDraft, 0, len(req.Providers))
+	for _, p := range req.Providers {
+		providers = append(providers, p.hostDraft())
+	}
+	res, err := rt.ApplySettings(host.ApplySettingsRequest{
+		AdvanceMode:        req.AdvanceMode,
+		BookLanguage:       req.BookLanguage,
+		Style:              req.Style,
+		ReasoningEffort:    req.ReasoningEffort,
+		ContextWindow:      req.ContextWindow,
+		DefaultSelection:   req.DefaultSelection,
+		Roles:              req.Roles,
+		Budget:             req.Budget,
+		Notify:             req.Notify,
+		DisableUpdateCheck: req.DisableUpdateCheck,
+		Providers:          providers,
+		Reassignments:      req.Reassignments,
+	})
+	if err != nil {
+		status := http.StatusBadRequest
+		if classifyErrorCode(err) == "engine_running" {
+			status = http.StatusConflict
+		}
+		writeError(w, status, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 	rt, ok := s.rt()
 	if !ok {
@@ -75,6 +143,22 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleCheckCurrentModel(w http.ResponseWriter, r *http.Request) {
+	rt, ok := s.rt()
+	if !ok {
+		writeSetupRequired(w)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	res, err := rt.CheckCurrentModel(ctx)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 type switchModelRequest struct {
@@ -112,11 +196,34 @@ type chapterListItem struct {
 	Arc       int    `json:"arc,omitempty"`
 }
 
+type arcItem struct {
+	Index             int    `json:"index"`
+	Title             string `json:"title"`
+	Goal              string `json:"goal,omitempty"`
+	Summary           string `json:"summary,omitempty"`
+	StartChapter      int    `json:"startChapter"`
+	EndChapter        int    `json:"endChapter"`
+	Expanded          bool   `json:"expanded"`
+	EstimatedChapters int    `json:"estimatedChapters,omitempty"`
+}
+
+type volumeItem struct {
+	Index   int       `json:"index"`
+	Title   string    `json:"title"`
+	Theme   string    `json:"theme,omitempty"`
+	Final   bool      `json:"final,omitempty"`
+	Summary string    `json:"summary,omitempty"`
+	Arcs    []arcItem `json:"arcs"`
+}
+
 type bookResponse struct {
-	Name     string            `json:"name"`
-	Premise  string            `json:"premise"`
-	Phase    domain.Phase      `json:"phase"`
-	Chapters []chapterListItem `json:"chapters"`
+	Name             string            `json:"name"`
+	Premise          string            `json:"premise"`
+	Phase            domain.Phase      `json:"phase"`
+	Chapters         []chapterListItem `json:"chapters"`
+	Volumes          []volumeItem      `json:"volumes,omitempty"`
+	UnsyncedChapters []int             `json:"unsyncedChapters"`
+	RevisionError    string            `json:"revisionError,omitempty"`
 }
 
 type chapterLocation struct{ volume, arc int }
@@ -140,22 +247,60 @@ func loadBook(rt *host.Host) (bookResponse, error) {
 		return bookResponse{}, err
 	}
 	locations := make(map[int]chapterLocation)
-	if volumes, loadErr := st.Outline.LoadLayeredOutline(); loadErr == nil {
+	var volumeItems []volumeItem
+	if volumes, loadErr := st.Outline.LoadLayeredOutline(); loadErr == nil && len(volumes) > 0 {
 		ch := 1
+		volumeItems = make([]volumeItem, 0, len(volumes))
 		for _, volume := range volumes {
-			for _, arc := range volume.Arcs {
-				for range arc.Chapters {
-					locations[ch] = chapterLocation{volume: volume.Index, arc: arc.Index}
-					ch++
-				}
+			vItem := volumeItem{
+				Index: volume.Index,
+				Title: volume.Title,
+				Theme: volume.Theme,
+				Final: volume.Final,
+				Arcs:  make([]arcItem, 0, len(volume.Arcs)),
 			}
+			if vs, err := st.Summaries.LoadVolumeSummary(volume.Index); err == nil && vs != nil {
+				vItem.Summary = vs.Summary
+			}
+			for _, arc := range volume.Arcs {
+				aItem := arcItem{
+					Index:             arc.Index,
+					Title:             arc.Title,
+					Goal:              arc.Goal,
+					Expanded:          arc.IsExpanded(),
+					EstimatedChapters: arc.EstimatedChapters,
+				}
+				if as, err := st.Summaries.LoadArcSummary(volume.Index, arc.Index); err == nil && as != nil {
+					aItem.Summary = as.Summary
+				}
+				if len(arc.Chapters) > 0 {
+					aItem.StartChapter = ch
+					for range arc.Chapters {
+						locations[ch] = chapterLocation{volume: volume.Index, arc: arc.Index}
+						ch++
+					}
+					aItem.EndChapter = ch - 1
+				}
+				vItem.Arcs = append(vItem.Arcs, aItem)
+			}
+			volumeItems = append(volumeItems, vItem)
 		}
 	}
 
 	completed := make(map[int]bool)
 	total := len(outline)
 	// Keep the API collection-shaped even when planning has not produced an outline yet.
-	response := bookResponse{Premise: premise, Chapters: make([]chapterListItem, 0, total)}
+	response := bookResponse{
+		Premise:          premise,
+		Chapters:         make([]chapterListItem, 0, total),
+		Volumes:          volumeItems,
+		UnsyncedChapters: []int{},
+	}
+	if changed, checkErr := rt.CheckChapterRevisions(); checkErr != nil {
+		response.RevisionError = checkErr.Error()
+	} else if len(changed) > 0 {
+		response.UnsyncedChapters = changed
+	}
 	if book != nil {
 		response.Name = book.Title
 	}
@@ -211,6 +356,77 @@ func (s *Server) handleBook(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, book)
 }
 
+type bibleResponse struct {
+	Premise       string                     `json:"premise"`
+	Compass       *domain.StoryCompass       `json:"compass,omitempty"`
+	Characters    []domain.Character         `json:"characters"`
+	Snapshots     []domain.CharacterSnapshot `json:"snapshots"`
+	WorldRules    []domain.WorldRule         `json:"worldRules"`
+	Foreshadow    []domain.ForeshadowEntry   `json:"foreshadow"`
+	Timeline      []domain.TimelineEvent     `json:"timeline"`
+	Relationships []domain.RelationshipEntry `json:"relationships"`
+	StateChanges  []domain.StateChange       `json:"stateChanges"`
+	Reviews       []domain.ReviewEntry       `json:"reviews"`
+	StyleRules    *domain.WritingStyleRules  `json:"styleRules,omitempty"`
+}
+
+func loadBible(rt *host.Host) bibleResponse {
+	st := store.NewStore(rt.Dir())
+	res := bibleResponse{
+		Characters:    []domain.Character{},
+		Snapshots:     []domain.CharacterSnapshot{},
+		WorldRules:    []domain.WorldRule{},
+		Foreshadow:    []domain.ForeshadowEntry{},
+		Timeline:      []domain.TimelineEvent{},
+		Relationships: []domain.RelationshipEntry{},
+		StateChanges:  []domain.StateChange{},
+		Reviews:       []domain.ReviewEntry{},
+	}
+	if premise, err := st.Outline.LoadPremise(); err == nil {
+		res.Premise = premise
+	}
+	if compass, err := st.Outline.LoadCompass(); err == nil {
+		res.Compass = compass
+	}
+	if chars, err := st.Characters.Load(); err == nil && len(chars) > 0 {
+		res.Characters = chars
+	}
+	if snaps, err := st.Characters.LoadLatestSnapshots(); err == nil && len(snaps) > 0 {
+		res.Snapshots = snaps
+	}
+	if rules, err := st.World.LoadWorldRules(); err == nil && len(rules) > 0 {
+		res.WorldRules = rules
+	}
+	if entries, err := st.World.LoadForeshadowLedger(); err == nil && len(entries) > 0 {
+		res.Foreshadow = entries
+	}
+	if events, err := st.World.LoadTimeline(); err == nil && len(events) > 0 {
+		res.Timeline = events
+	}
+	if rels, err := st.World.LoadRelationships(); err == nil && len(rels) > 0 {
+		res.Relationships = rels
+	}
+	if changes, err := st.World.LoadStateChanges(); err == nil && len(changes) > 0 {
+		res.StateChanges = changes
+	}
+	if reviews, err := st.World.LoadAllReviews(); err == nil && len(reviews) > 0 {
+		res.Reviews = reviews
+	}
+	if styleRules, err := st.World.LoadStyleRules(); err == nil {
+		res.StyleRules = styleRules
+	}
+	return res
+}
+
+func (s *Server) handleBible(w http.ResponseWriter, _ *http.Request) {
+	rt, ok := s.rt()
+	if !ok {
+		writeSetupRequired(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, loadBible(rt))
+}
+
 func (s *Server) handleChapter(w http.ResponseWriter, r *http.Request) {
 	rt, ok := s.rt()
 	if !ok {
@@ -219,7 +435,7 @@ func (s *Server) handleChapter(w http.ResponseWriter, r *http.Request) {
 	}
 	chapter, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/api/chapters/"))
 	if err != nil || chapter <= 0 {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid chapter number"))
+		writeErrorCode(w, http.StatusBadRequest, "invalid_chapter", fmt.Errorf("invalid chapter number"))
 		return
 	}
 	st := store.NewStore(rt.Dir())
@@ -247,6 +463,7 @@ func (s *Server) handleChapter(w http.ResponseWriter, r *http.Request) {
 }
 
 type updateChapterRequest struct {
+	Title   string `json:"title,omitempty"`
 	Content string `json:"content"`
 	Commit  bool   `json:"commit"`
 	Sync    bool   `json:"sync"`
@@ -260,7 +477,7 @@ func (s *Server) handleUpdateChapter(w http.ResponseWriter, r *http.Request) {
 	}
 	chapter, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/api/chapters/"))
 	if err != nil || chapter <= 0 {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid chapter number"))
+		writeErrorCode(w, http.StatusBadRequest, "invalid_chapter", fmt.Errorf("invalid chapter number"))
 		return
 	}
 	var req updateChapterRequest
@@ -274,26 +491,26 @@ func (s *Server) handleUpdateChapter(w http.ResponseWriter, r *http.Request) {
 
 	existingFinal, _ := st.Drafts.LoadChapterText(chapter)
 	isCompleted, _ := st.Progress.IsChapterCompleted(chapter)
+	if !isCompleted && req.Commit {
+		writeErrorCode(w, http.StatusBadRequest, "chapter_not_completed", fmt.Errorf("chapter %d is not completed and cannot be committed", chapter))
+		return
+	}
 	status := "draft"
+	if isCompleted {
+		status = "completed"
+	}
 
-	if existingFinal != "" || isCompleted || req.Commit {
+	if isCompleted || existingFinal != "" {
 		if err := st.Drafts.SaveFinalChapter(chapter, req.Content); err != nil {
 			writeError(w, http.StatusInternalServerError, fmt.Errorf("save final chapter: %w", err))
 			return
 		}
-		if isCompleted || existingFinal != "" {
+		if isCompleted {
 			if err := st.Progress.UpdateWordCount(chapter, wordCount); err != nil {
 				writeError(w, http.StatusInternalServerError, fmt.Errorf("update word count: %w", err))
 				return
 			}
 		}
-		if !isCompleted && req.Commit {
-			if err := st.Progress.MarkChapterComplete(chapter, wordCount, "", ""); err != nil {
-				writeError(w, http.StatusInternalServerError, fmt.Errorf("mark chapter complete: %w", err))
-				return
-			}
-		}
-		status = "completed"
 	} else {
 		if err := st.Drafts.SaveDraft(chapter, req.Content); err != nil {
 			writeError(w, http.StatusInternalServerError, fmt.Errorf("save draft: %w", err))
@@ -301,20 +518,37 @@ func (s *Server) handleUpdateChapter(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if title := strings.TrimSpace(req.Title); title != "" {
+		if sum, sumErr := st.Summaries.LoadSummary(chapter); sumErr == nil && sum != nil && sum.Title != title {
+			sum.Title = title
+			if err := st.Summaries.SaveSummary(*sum); err != nil {
+				writeError(w, http.StatusInternalServerError, fmt.Errorf("update chapter summary title: %w", err))
+				return
+			}
+		}
+	}
+
 	synced := false
+	syncError := ""
 	if req.Sync && status == "completed" {
-		if _, syncErr := rt.SyncChapterRevisions(r.Context()); syncErr == nil {
+		if _, syncErr := rt.SyncChapterRevisions(r.Context()); syncErr != nil {
+			syncError = syncErr.Error()
+		} else {
 			synced = true
 		}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"ok":        true,
 		"chapter":   chapter,
 		"status":    status,
 		"wordCount": wordCount,
 		"synced":    synced,
-	})
+	}
+	if syncError != "" {
+		resp["syncError"] = syncError
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 type exportRequest struct {
@@ -336,7 +570,7 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	}
 	format := exp.Format(strings.ToLower(strings.TrimSpace(req.Format)))
 	if format != exp.FormatTXT && format != exp.FormatEPUB {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("format must be txt or epub"))
+		writeErrorCode(w, http.StatusBadRequest, "invalid_format", fmt.Errorf("format must be txt or epub"))
 		return
 	}
 	tmpDir, err := os.MkdirTemp("", "ainovel-export-*")
@@ -531,7 +765,7 @@ func (s *Server) handleCoCreatePause(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	if !rt.PauseForCoCreate() {
-		writeError(w, http.StatusConflict, fmt.Errorf("cannot enter co-create in the current state"))
+		writeErrorCode(w, http.StatusConflict, "cocreate_unavailable", fmt.Errorf("cannot enter co-create in the current state"))
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})

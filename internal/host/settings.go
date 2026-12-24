@@ -26,6 +26,9 @@ type WritingSettings struct {
 	Notify             bootstrap.NotifyConfig          `json:"notify"`
 	DisableUpdateCheck bool                            `json:"disableUpdateCheck"`
 	Styles             []string                        `json:"styles,omitempty"`
+	BookLanguage       string                          `json:"bookLanguage,omitempty"`
+	GlobalLanguage     string                          `json:"globalLanguage,omitempty"`
+	StyleIsGlobal      bool                            `json:"styleIsGlobal,omitempty"`
 }
 
 func (h *Host) WritingSettings() WritingSettings {
@@ -42,7 +45,26 @@ func (h *Host) WritingSettings() WritingSettings {
 	if cfg.Roles == nil {
 		cfg.Roles = make(map[string]bootstrap.RoleConfig)
 	}
-	return WritingSettings{cfg.Language, cfg.Style, cfg.ContextWindow, cfg.ReasoningEffort, cfg.Roles, cfg.Budget, cfg.Notify, cfg.DisableUpdateCheck, styles}
+	bookLang := cfg.Language
+	if h.store != nil {
+		if meta, err := h.store.RunMeta.Load(); err == nil && meta != nil && meta.Language != "" {
+			bookLang = meta.Language
+		}
+	}
+	return WritingSettings{
+		Language:           cfg.Language,
+		Style:              cfg.Style,
+		ContextWindow:      cfg.ContextWindow,
+		ReasoningEffort:    cfg.ReasoningEffort,
+		Roles:              cfg.Roles,
+		Budget:             cfg.Budget,
+		Notify:             cfg.Notify,
+		DisableUpdateCheck: cfg.DisableUpdateCheck,
+		Styles:             styles,
+		BookLanguage:       bookLang,
+		GlobalLanguage:     h.globalLanguage,
+		StyleIsGlobal:      true,
+	}
 }
 
 // ConfigureWriting only replaces workers while no model call or background job is active.
@@ -50,7 +72,7 @@ func (h *Host) ConfigureWriting(settings WritingSettings) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closing || h.lifecycle == lifecycleRunning || h.engine.isRunning() || h.exclusive != "" || h.cocreating {
-		return fmt.Errorf("pause writing and wait for active work to finish before changing writing settings")
+		return fmt.Errorf("pause writing and wait for active work to finish before changing writing settings: %w", ErrEngineRunning)
 	}
 	candidate := bootstrap.CloneConfig(h.cfg)
 	candidate.Language, candidate.Style = settings.Language, settings.Style
@@ -94,6 +116,7 @@ func (h *Host) ConfigureWriting(settings WritingSettings) error {
 		})
 	workers.SetEventObserver(func(meta subagent.RunMeta, ev agentcore.Event) { h.observer.handleWorkerEvent(meta.Agent, ev) })
 	h.cfg, h.bundle, h.models = candidate, bundle, models
+	h.globalLanguage = candidate.Language
 	h.userRules = userrules.NewService(h.store, models.Default, rules.DefaultOptions())
 	h.usage.modelSet = models
 	h.writerRestore, h.thinkingApplier = restore, thinking
