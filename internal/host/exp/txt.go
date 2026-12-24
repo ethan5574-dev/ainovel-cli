@@ -55,6 +55,19 @@ func buildLocations(volumes []domain.VolumeOutline) map[int]chapterLocation {
 	return locs
 }
 
+// exportLanguage classifies the whole book from its chapter prose (deterministic, no AI).
+func exportLanguage(chapters []int, bodies map[int]string) string {
+	var b strings.Builder
+	for i, ch := range chapters {
+		if i >= 20 {
+			break
+		}
+		b.WriteString(bodies[ch])
+		b.WriteByte('\n')
+	}
+	return domain.DetectContentLanguage(b.String())
+}
+
 // renderTXT joins the final text.
 //
 // Chapter order is determined by chapters (already sorted and deduplicated by chapter number). bodies/titleIdx/locations
@@ -67,11 +80,14 @@ func renderTXT(
 	bodies map[int]string,
 ) string {
 	var b strings.Builder
+	lang := exportLanguage(chapters, bodies)
 
 	if name := strings.TrimSpace(novelName); name != "" {
-		b.WriteString("《")
-		b.WriteString(name)
-		b.WriteString("》\n\n")
+		if lang == domain.LangChinese {
+			b.WriteString("《" + name + "》\n\n") // han-whitelist: Chinese book-title marks for Chinese novels
+		} else {
+			b.WriteString(name + "\n\n")
+		}
 	}
 
 	useLayered := len(locations) > 0
@@ -80,17 +96,13 @@ func renderTXT(
 		if useLayered {
 			if loc, ok := locations[ch]; ok && loc.IsFirstOfVolume {
 				b.WriteString("\n═══════════════════════════════════════════\n")
-				fmt.Fprintf(&b, "           Volume %d  %s\n", loc.VolumeIdx, strings.TrimSpace(loc.VolumeTitle))
+				fmt.Fprintf(&b, "           %s\n", domain.VolumeLabel(lang, loc.VolumeIdx, loc.VolumeTitle))
 				b.WriteString("═══════════════════════════════════════════\n\n")
 			}
 		}
 
 		title := strings.TrimSpace(titleIdx[ch])
-		if title != "" {
-			fmt.Fprintf(&b, "Chapter %d  %s\n\n", ch, title)
-		} else {
-			fmt.Fprintf(&b, "Chapter %d\n\n", ch)
-		}
+		fmt.Fprintf(&b, "%s\n\n", domain.ChapterLabel(lang, ch, title))
 
 		body := domain.ChapterBody(strings.TrimSpace(bodies[ch]), title)
 		b.WriteString(body)

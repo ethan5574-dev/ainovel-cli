@@ -36,9 +36,9 @@ func InvalidPendingRewrites(snap *Snapshot) []Finding {
 		Confidence: ConfHigh,
 		AutoLevel:  AutoSuggest,
 		Target:     "meta/progress.json",
-		Title:      fmt.Sprintf("返工队列包含未完成章节: [%s]", intsToStr(invalid)),
+		Title:      fmt.Sprintf("Rewrite queue contains incomplete chapters: [%s]", intsToStr(invalid)),
 		Evidence:   fmt.Sprintf("pending_rewrites=[%s], completed_chapters=[%s], flow=%s", intsToStr(p.PendingRewrites), intsToStr(completed), p.Flow),
-		Suggestion: "这是状态不变量损坏。请停止运行后编辑 meta/progress.json，移除 pending_rewrites 中未完成章节；若队列为空，将 flow 改为 writing 并清空 rewrite_reason。",
+		Suggestion: "This is a state invariant corruption. Stop the run and edit meta/progress.json to remove incomplete chapters from pending_rewrites; if the queue becomes empty, set flow to writing and clear rewrite_reason.",
 	}}
 }
 
@@ -62,9 +62,9 @@ func RewritePendingPressure(snap *Snapshot) []Finding {
 		Confidence: ConfMedium,
 		AutoLevel:  AutoNone,
 		Target:     "runtime.flow",
-		Title:      fmt.Sprintf("待改写章节: [%s]", chapters),
+		Title:      fmt.Sprintf("Chapters pending rewrite: [%s]", chapters),
 		Evidence:   fmt.Sprintf("flow=%s, pending_rewrites=[%s]", p.Flow, chapters),
-		Suggestion: "检查 Editor 评审标准是否过严，或 Writer 改写 prompt 是否有效。" +
+		Suggestion: "Check whether Editor review standards are too strict or whether the Writer rewrite prompt is effective. " +
 			"After repeated rework failure, the engine removes the chapter from the queue and continues without manual cleanup.",
 	}}
 }
@@ -84,9 +84,9 @@ func OrphanedSteer(snap *Snapshot) []Finding {
 		Confidence: ConfHigh,
 		AutoLevel:  AutoSafe,
 		Target:     "runtime.recovery",
-		Title:      "存在未消费的转向指令",
+		Title:      "Unconsumed steering instruction found",
 		Evidence:   fmt.Sprintf("pending_steer=%q, flow=%s", utils.TruncateRunes(snap.RunMeta.PendingSteer, 60), flowStr(snap.Progress)),
-		Suggestion: "该 steer 被持久化但未被干预裁定流程消费。检查中断恢复逻辑，或通过重新提交覆盖。",
+		Suggestion: "This steer was persisted but not consumed by the intervention arbitration flow. Check interrupt-recovery logic, or overwrite it by resubmitting.",
 	}}
 }
 
@@ -109,9 +109,9 @@ func PhaseFlowMismatch(snap *Snapshot) []Finding {
 		Confidence: ConfHigh,
 		AutoLevel:  AutoSafe,
 		Target:     "runtime.flow",
-		Title:      fmt.Sprintf("阶段/流程状态不匹配: phase=%s, flow=%s", p.Phase, p.Flow),
-		Evidence:   fmt.Sprintf("phase=%s 不应出现非初始 flow=%s", p.Phase, p.Flow),
-		Suggestion: "状态机可能损坏，需手动检查 meta/progress.json 的 phase 和 flow 字段。",
+		Title:      fmt.Sprintf("Phase/flow state mismatch: phase=%s, flow=%s", p.Phase, p.Flow),
+		Evidence:   fmt.Sprintf("phase=%s should not have non-initial flow=%s", p.Phase, p.Flow),
+		Suggestion: "The state machine may be corrupted; manually inspect the phase and flow fields in meta/progress.json.",
 	}}
 }
 
@@ -139,9 +139,9 @@ func ChapterGaps(snap *Snapshot) []Finding {
 		Confidence: ConfHigh,
 		AutoLevel:  AutoNone,
 		Target:     "runtime.flow",
-		Title:      fmt.Sprintf("章节跳号: 缺少 [%s]", intsToStr(gaps)),
+		Title:      fmt.Sprintf("Chapter numbering gap: missing [%s]", intsToStr(gaps)),
 		Evidence:   fmt.Sprintf("completed=[%s]", intsToStr(sorted)),
-		Suggestion: "commit_chapter 可能中途中断。检查 meta/pending_commit.json 是否存在未完成提交。",
+		Suggestion: "commit_chapter may have been interrupted midway. Check whether meta/pending_commit.json contains an incomplete commit.",
 	}}
 }
 

@@ -11,3 +11,4 @@ You are the **range summarizer** in an external-novel import pipeline. In the Ma
 
 - Summarize only this range; do not draw whole-book conclusions (`planning_tier`, `story_status`, and volume/arc structure are not decided at this stage).
 - Stay faithful to the evidence: when a range fact is absent, omit it rather than invent it.
+- Language: Write all extracted and synthesized prose fields in the same language as the source novel.

@@ -159,16 +159,14 @@ func budgetsFromDeps(d Deps) RunBudgets {
 func Run(ctx context.Context, deps Deps, opts Options) (<-chan Event, error) {
 	if deps.Store == nil || deps.CommitChapter == nil ||
 		deps.Segment.Model == nil || deps.Analyze.Model == nil || deps.Synthesize.Model == nil {
-		return nil, fmt.Errorf("deps 不完整")
+		return nil, fmt.Errorf("deps incomplete")
 	}
 	if deps.Budgets == (RunBudgets{}) {
 		deps.Budgets = budgetsFromDeps(deps)
 	}
-	// 导入流程日志独立成文件：一次导入的完整转录（事件、重试、完整错误链）不与
-	// 引擎/TUI 日志混流，排查时只看这一个文件。创建失败须回显——面板会指引用户
-	// 查看 logs/import.log，静默回退等于指向一个不存在的文件（Debug-First）。
+	// Keep import logs in a dedicated file; warn if creation fails so users are not pointed at a missing file.
 	log, closeLog, logErr := logger.FileLogger(deps.Store.Dir(), "import.log")
-	log.Info("imp 导入模型运行时",
+	log.Info("imp import model runtime",
 		"segment_ctx", deps.Segment.Runtime.ContextTokens,
 		"analyze_ctx", deps.Analyze.Runtime.ContextTokens,
 		"synthesize_ctx", deps.Synthesize.Runtime.ContextTokens,
@@ -180,7 +178,7 @@ func Run(ctx context.Context, deps Deps, opts Options) (<-chan Event, error) {
 		defer closeLog()
 		r := &runner{deps: deps, opts: opts, events: events, ws: OpenWorkspace(deps.Store.Dir()), log: log}
 		if logErr != nil {
-			r.emit(StageIngesting, 0, 0, fmt.Sprintf("导入日志文件创建失败（%v），本次转录改走默认日志", logErr), nil)
+			r.emit(StageIngesting, 0, 0, fmt.Sprintf("failed to create import log file (%v); falling back to default logger", logErr), nil)
 		}
 		r.run(ctx)
 	}()
@@ -294,20 +292,18 @@ func (r *runner) applyGuidance() error {
 	}
 	existing, err := r.ws.LoadGuidance()
 	if err != nil {
-		return fmt.Errorf("读取已有切分指导: %w", err)
+		return fmt.Errorf("read existing segmentation guidance: %w", err)
 	}
 	if existing == g {
 		return nil
 	}
-	// 发布开始后正式工件不可覆盖（§12.2）：此时重切必然在 publish 撞「拒绝覆盖」死墙，
-	// 且撞墙前会先重付切分/分析/综合的全链模型调用——把失败提前到零成本处。
 	// Book metadata is the first publish write; its presence proves publishing began because import requires an empty book.
 	book, err := r.deps.Store.Book.Load()
 	if err != nil {
 		return fmt.Errorf("read published book metadata: %w", err)
 	}
 	if book != nil {
-		return fmt.Errorf("正式 Foundation 已开始发布，--guide 重切会与已发布内容冲突而被拒绝覆盖，不再接受切分指导")
+		return fmt.Errorf("published Foundation has already started; --guide re-segmentation would conflict with published content and is no longer accepted")
 	}
 	return r.ws.writeAtomic(fileGuidance, []byte(g))
 }
@@ -325,36 +321,36 @@ func (r *runner) checkSourceIdentity() error {
 	}
 	raw, err := os.ReadFile(r.opts.SourcePath)
 	if err != nil {
-		return fmt.Errorf("读取源文件 %s：%w", r.opts.SourcePath, err)
+		return fmt.Errorf("read source file %s: %w", r.opts.SourcePath, err)
 	}
 	if Digest(raw) != m.RawSHA256 {
-		return fmt.Errorf("已有 %q 的导入在进行中，本次源文件与其内容不同：请先完成或放弃旧导入（删除 meta/import/）再导入新书", m.SourceName)
+		return fmt.Errorf("an import for %q is already in progress and this source file has different content; finish or abandon the existing import (delete meta/import/) before importing a new book", m.SourceName)
 	}
 	return nil
 }
 
 func (r *runner) run(ctx context.Context) {
 	if err := r.checkSourceIdentity(); err != nil {
-		r.fail("校验源文件身份", err)
+		r.fail("verify source file identity", err)
 		return
 	}
 	var previous *Facts
 	for {
 		if ctx.Err() != nil {
-			r.fail("用户取消", ctx.Err())
+			r.fail("user cancelled", ctx.Err())
 			return
 		}
 		if err := r.applyGuidance(); err != nil {
-			r.fail("写入切分指导", err)
+			r.fail("write segmentation guidance", err)
 			return
 		}
 		facts, err := r.facts()
 		if err != nil {
-			r.fail("读取导入状态", err)
+			r.fail("read import state", err)
 			return
 		}
 		if previous != nil && facts == *previous {
-			r.fail("导入停滞", fmt.Errorf("动作执行后事实没有变化，下一动作仍为 %q", NextAction(facts)))
+			r.fail("import stalled", fmt.Errorf("facts did not change after action; next action is still %q", NextAction(facts)))
 			return
 		}
 		snapshot := facts
@@ -369,7 +365,7 @@ func (r *runner) run(ctx context.Context) {
 			err = r.segment(ctx)
 		case ActionAwaitConfirmation:
 			if !r.confirm() {
-				return // 交互模式：等待用户确认，停在此处
+				return // interactive mode: wait for user confirmation
 			}
 		case ActionAnalyze:
 			err = r.analyze(ctx)
@@ -377,42 +373,40 @@ func (r *runner) run(ctx context.Context) {
 			err = r.synthesize(ctx)
 		case ActionAwaitStoryResolution:
 			if !r.resolveStoryStatus() {
-				return // 无显式裁定：停在此处，等待 --story=open|closed
+				return // no explicit resolution: pause and wait for --story=open|closed
 			}
 		case ActionPublish:
 			err = r.publish(ctx)
 		case ActionDone:
-			r.emit(StageDone, 0, 0, "导入完成，等待验收后续写", nil)
+			r.emit(StageDone, 0, 0, "Import complete; awaiting review before continuing", nil)
 			return
 		default:
-			err = fmt.Errorf("未知动作 %q", act)
+			err = fmt.Errorf("unknown action %q", act)
 		}
 		if err != nil {
-			r.fail("导入失败", err)
+			r.fail("import failed", err)
 			return
 		}
 	}
 }
 
 func (r *runner) ingest(ctx context.Context) error {
-	// 走到 ingest 而目录已存在 = 身份三件套（manifest/source/intent）缺失或损坏：
-	// createWorkspace 会以「已存在（无参数 /import 可恢复）」拒绝，无参数重跑又因
-	// WorkspaceReady=false 回到这里要求源路径——两条提示互相打架，用户无路可走。
+	// Reaching ingest while the workspace directory exists means manifest/source/intent are missing or corrupt.
 	if r.ws.Active() {
-		return fmt.Errorf("meta/import/ 已存在但工作区身份不可用（manifest/source/intent 缺失或损坏），请人工确认后删除该目录再重新导入")
+		return fmt.Errorf("meta/import/ already exists but workspace identity is unusable (manifest/source/intent missing or corrupt); verify and delete the directory before re-importing")
 	}
 	if err := checkImportPreconditions(r.deps.Store); err != nil {
 		return err
 	}
 	if r.opts.SourcePath == "" {
-		return fmt.Errorf("新导入需要源文件路径")
+		return fmt.Errorf("source file path is required for a new import")
 	}
-	r.emit(StageIngesting, 0, 0, "读取、解码、归一化并快照源文件...", nil)
+	r.emit(StageIngesting, 0, 0, "Reading, decoding, normalizing, and snapshotting source file...", nil)
 	_, m, err := Ingest(r.deps.Store.Dir(), r.opts.SourcePath, r.opts.intent())
 	if err != nil {
 		return err
 	}
-	r.emit(StageIngesting, 0, 0, fmt.Sprintf("源快照就绪：%s（编码 %s，%d 字节）", m.SourceName, m.Encoding, m.SizeBytes), nil)
+	r.emit(StageIngesting, 0, 0, fmt.Sprintf("Source snapshot ready: %s (encoding %s, %d bytes)", m.SourceName, m.Encoding, m.SizeBytes), nil)
 	return nil
 }
 
@@ -424,13 +418,11 @@ func (r *runner) segment(ctx context.Context) error {
 	units := buildSourceUnits(src, r.deps.Budgets.MaxUnitBytes)
 	guidance, err := r.ws.LoadGuidance()
 	if err != nil {
-		return fmt.Errorf("读取切分指导: %w", err)
+		return fmt.Errorf("read segmentation guidance: %w", err)
 	}
-	r.emit(StageSegmenting, 0, 0, fmt.Sprintf("语义识别章节边界（%d 个坐标单元）...", len(units)), nil)
+	r.emit(StageSegmenting, 0, 0, fmt.Sprintf("Detecting chapter boundaries (%d coordinate units)...", len(units)), nil)
 	digest := segmentInputDigest(Digest(src), guidance, segmentPromptVersion)
-	// 块缓存身份额外绑定 MaxUnitBytes：unit 表由（归一化源, MaxUnitBytes）唯一确定，换模型
-	// 档位改变 MaxUnitBytes 会重塑超长行的虚拟分片——ID 序列（L1.1…）与块端点可复现但字节
-	// 范围已变，仅凭端点 ID 匹配会复用错位的旧边界（anchor 失配确定性失败或静默错切）。
+	// Include MaxUnitBytes in chunk cache identity so changing model tiers does not reuse misaligned virtual splits.
 	chunkIdentity := fmt.Sprintf("%s\x00units:%d", digest, r.deps.Budgets.MaxUnitBytes)
 	seg, err := Segment(ctx, r.deps.Segment.Model, r.deps.Prompts.Segment, src, units, guidance,
 		r.deps.Budgets.SegmentChunkBytes, r.deps.Budgets.SegmentContextMargin, r.deps.Budgets.SegmentMaxTokens,
@@ -441,32 +433,30 @@ func (r *runner) segment(ctx context.Context) error {
 	if err := writeArtifact(r.ws, fileSegmentation, digest, *seg); err != nil {
 		return err
 	}
-	// 最终切分已落盘，块级缓存完成使命；清理失败无碍正确性（digest 仍一致），但要留痕。
+	// Clean up chunk-level cache once final segmentation is persisted.
 	if cerr := r.ws.clearDir(dirSegmentChunks); cerr != nil {
-		r.emit(StageSegmenting, 0, 0, fmt.Sprintf("块级缓存清理失败（不影响切分结果）：%v", cerr), nil)
+		r.emit(StageSegmenting, 0, 0, fmt.Sprintf("Failed to clear chunk cache (does not affect segmentation result): %v", cerr), nil)
 	}
 	r.emit(StageSegmenting, len(seg.Chapters), len(seg.Chapters),
-		fmt.Sprintf("切分完成：%d 章、%d 个附属区域", len(seg.Chapters), len(seg.Matter)), nil)
+		fmt.Sprintf("Segmentation complete: %d chapters, %d matter section(s)", len(seg.Chapters), len(seg.Matter)), nil)
 	return nil
 }
 
-// confirm 处理切分确认。--yes 自动接受并写 confirmation 工件；否则展示预览并停止。
+// confirm handles segmentation confirmation: --yes auto-accepts and writes confirmation; otherwise emit preview and pause.
 func (r *runner) confirm() bool {
 	seg, err := readArtifact[Segmentation](r.ws, fileSegmentation)
 	if err != nil {
-		r.fail("读取切分结果", err)
+		r.fail("read segmentation result", err)
 		return false
 	}
 	in, err := r.ws.LoadIntent()
 	if err != nil {
-		r.fail("读取导入意图", err)
+		r.fail("read import intent", err)
 		return false
 	}
 	accept := r.opts.AcceptSegmentation
 	auto := r.opts.AutoConfirm || (in != nil && in.AutoConfirm)
-	// 语义容错发生过（Notes 非空：空章吸收/起始兜底/重合去重）的切分不由 --yes 盲放行：
-	// 结构被确定性改写过，必须人工核对——否则容错说明在 --yes 下无人看见，等于静默改写。
-	// TUI 预览后按 y 走 AcceptSegmentation（看过预览的显式裁定），不受此限。
+	// Do not auto-accept with --yes when deterministic fallback notes exist; require manual review.
 	blockedByNotes := auto && !accept && len(seg.Payload.Notes) > 0
 	if blockedByNotes {
 		auto = false
@@ -474,60 +464,57 @@ func (r *runner) confirm() bool {
 	if !auto && !accept {
 		msg := buildConfirmPreview(&seg.Payload)
 		if blockedByNotes {
-			msg += "  ! 存在切分容错说明，--yes 未自动放行，请人工核对\n"
+			msg += "  ! Segmentation fallback notes present; --yes did not auto-accept. Please review manually\n"
 		}
 		r.emit(StageAwaitingConfirmation, len(seg.Payload.Chapters), len(seg.Payload.Chapters), msg, nil)
 		return false
 	}
 	raw, err := r.ws.readBytes(fileSegmentation)
 	if err != nil {
-		r.fail("读取切分工件", err)
+		r.fail("read segmentation artifact", err)
 		return false
 	}
-	method, doneMsg := confirmMethodAuto, "已自动接受切分（--yes）"
+	method, doneMsg := confirmMethodAuto, "Segmentation auto-accepted (--yes)"
 	if accept {
-		method, doneMsg = confirmMethodUser, "已确认切分（人工核对）"
+		method, doneMsg = confirmMethodUser, "Segmentation confirmed (manual review)"
 	}
 	conf := Confirmation{Method: method, Chapters: len(seg.Payload.Chapters)}
 	if err := writeArtifact(r.ws, fileConfirmation, Digest(raw), conf); err != nil {
-		r.fail("写确认工件", err)
+		r.fail("write confirmation artifact", err)
 		return false
 	}
 	r.emit(StageAwaitingConfirmation, len(seg.Payload.Chapters), len(seg.Payload.Chapters), doneMsg, nil)
 	return true
 }
 
-// buildConfirmPreview 组装切分确认预览：章节数、附属区域、全部章节标题与 uncertain 标记（RFC §8.4）。
-// 全量列出，面板 viewport 可滚动查看；不设截断上限。
+// buildConfirmPreview builds the segmentation confirmation preview with full chapter list and uncertain flags (RFC §8.4).
 func buildConfirmPreview(seg *Segmentation) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "已切分 %d 章", len(seg.Chapters))
+	fmt.Fprintf(&b, "Segmented %d chapters", len(seg.Chapters))
 	if len(seg.Matter) > 0 {
-		fmt.Fprintf(&b, "、%d 个附属区域", len(seg.Matter))
+		fmt.Fprintf(&b, ", %d matter section(s)", len(seg.Matter))
 	}
 	if len(seg.Uncertain) > 0 {
-		fmt.Fprintf(&b, "（%d 章存疑）", len(seg.Uncertain))
+		fmt.Fprintf(&b, " (%d uncertain)", len(seg.Uncertain))
 	}
-	b.WriteString("，请核对：\n")
+	b.WriteString(", please review:\n")
 	uncertain := make(map[int]bool, len(seg.Uncertain))
 	for _, n := range seg.Uncertain {
 		uncertain[n] = true
 	}
 	for _, c := range seg.Chapters {
-		fmt.Fprintf(&b, "  第%d章 %s", c.Number, c.Title)
+		fmt.Fprintf(&b, "  Chapter %d %s", c.Number, c.Title)
 		if uncertain[c.Number] {
-			b.WriteString("  [存疑]")
+			b.WriteString("  [uncertain]")
 		}
 		b.WriteByte('\n')
 	}
 	for _, mt := range seg.Matter {
 		fmt.Fprintf(&b, "  [%s] %s\n", mt.Kind, mt.Title)
 	}
-	// 切分期的容错说明（如空正文占位标题并入前段）必须呈现在人工停点上，否则吸收行为变成静默改写。
 	for _, n := range seg.Notes {
 		fmt.Fprintf(&b, "  ! %s\n", n)
 	}
-	// 操作提示（y 确认 / --guide 重切 / Esc）由 TUI 暂停块统一渲染，此处只留事实，避免双份文案漂移。
 	return b.String()
 }
 
@@ -556,7 +543,7 @@ func (r *runner) analyze(ctx context.Context) error {
 		if start >= total {
 			break
 		}
-		r.emit(StageAnalyzing, start, total, fmt.Sprintf("分析第 %d 章起的连续批次...", start+1), nil)
+		r.emit(StageAnalyzing, start, total, fmt.Sprintf("Analyzing batch starting at chapter %d...", start+1), nil)
 		done, err := AnalyzeNext(ctx, r.deps.Analyze.Model, r.deps.Prompts.Analyze, r.ws, src, seg, segArt.InputDigest, analyzePromptVersion, r.deps.Budgets.Analyze, r.profileFor(r.deps.Analyze, StageAnalyzing))
 		if err != nil {
 			return err
@@ -565,7 +552,7 @@ func (r *runner) analyze(ctx context.Context) error {
 			break
 		}
 	}
-	r.emit(StageAnalyzing, total, total, "逐章事实提取完成", nil)
+	r.emit(StageAnalyzing, total, total, "Per-chapter fact extraction complete", nil)
 	return nil
 }
 
@@ -577,9 +564,9 @@ func (r *runner) synthesize(ctx context.Context) error {
 	total := len(segArt.Payload.Chapters)
 	facts := loadPriorFacts(r.ws, total)
 	if len(facts) != total {
-		return fmt.Errorf("逐章分析不完整：%d/%d", len(facts), total)
+		return fmt.Errorf("per-chapter analysis incomplete: %d/%d", len(facts), total)
 	}
-	r.emit(StageSynthesizing, 0, total, "分层归纳全书语义...", nil)
+	r.emit(StageSynthesizing, 0, total, "Synthesizing whole-book semantics...", nil)
 	syn, err := Synthesize(ctx, r.deps.Synthesize.Model, r.deps.Prompts.Synthesize, r.deps.Prompts.Range, r.ws, facts,
 		r.deps.Budgets.SynthesizeRangeBytes, r.deps.Budgets.SynthesizeMaxTokens, r.profileFor(r.deps.Synthesize, StageSynthesizing))
 	if err != nil {
@@ -588,7 +575,7 @@ func (r *runner) synthesize(ctx context.Context) error {
 	if err := writeArtifact(r.ws, fileSynthesis, synthesisInputDigest(facts), *syn); err != nil {
 		return err
 	}
-	r.emit(StageSynthesizing, total, total, fmt.Sprintf("综合完成：%d 卷、故事状态 %s", len(syn.Structure), syn.StoryStatus), nil)
+	r.emit(StageSynthesizing, total, total, fmt.Sprintf("Synthesis complete: %d volumes, story status %s", len(syn.Structure), syn.StoryStatus), nil)
 	return nil
 }
 
@@ -609,7 +596,7 @@ func (r *runner) publish(ctx context.Context) error {
 	total := len(seg.Chapters)
 	facts := loadPriorFacts(r.ws, total)
 	if len(facts) != total {
-		return fmt.Errorf("发布前分析不完整：%d/%d", len(facts), total)
+		return fmt.Errorf("analysis incomplete before publish: %d/%d", len(facts), total)
 	}
 	closed, err := r.resolveStory(&synArt.Payload)
 	if err != nil {
@@ -623,24 +610,21 @@ func (r *runner) publish(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	r.emit(StageValidating, 0, total, "Foundation 组装校验通过", nil)
+	r.emit(StageValidating, 0, total, "Foundation assembly validation passed", nil)
 
-	r.emit(StagePublishing, 0, total, "发布正式 Foundation...", nil)
+	r.emit(StagePublishing, 0, total, "Publishing official Foundation...", nil)
 	if err := publishFoundation(r.deps.Store, f); err != nil {
 		return err
 	}
-	// 导入完成 Hold 必须早于任何章节提交即持久化：若在"最后一章提交"与"设置 Hold"之间崩溃，
-	// 重启后 isPublished=true → 导入判为完成却漏设 Hold，Engine 会误把导入书当普通停机续写。
-	// 置于 publishFoundation（已初始化 RunMeta）之后、章节提交之前，彻底关闭该窗口；重跑发布时幂等
-	// 重设（--continue 不设 Hold，交由自动接力，RFC §12.4）。
+	// Persist the import completion Hold before any chapter commits so a crash cannot leave an unheld completed import.
 	if err := r.setCompletionHold(); err != nil {
-		return fmt.Errorf("建立导入完成 Hold：%w", err)
+		return fmt.Errorf("set import completion hold: %w", err)
 	}
 	for i, c := range seg.Chapters {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		r.emit(StagePublishing, c.Number, total, fmt.Sprintf("发布第 %d/%d 章：%s", c.Number, total, c.Title), nil)
+		r.emit(StagePublishing, c.Number, total, fmt.Sprintf("Publishing chapter %d/%d: %s", c.Number, total, c.Title), nil)
 		if err := publishChapter(ctx, r.deps.Store, r.deps.CommitChapter, c.Number, seg.Content(src, i), facts[i]); err != nil {
 			return err
 		}
@@ -656,46 +640,45 @@ func (r *runner) storyChoice() (string, error) {
 		if art, aerr := readArtifact[StoryResolution](r.ws, fileStoryResolve); aerr == nil && art.InputDigest == Digest(raw) {
 			return art.Payload.Choice, nil
 		} else if aerr != nil && !os.IsNotExist(aerr) {
-			return "", fmt.Errorf("读取故事状态裁定: %w", aerr)
+			return "", fmt.Errorf("read story status resolution: %w", aerr)
 		}
 	} else {
-		return "", fmt.Errorf("读取综合工件: %w", err)
+		return "", fmt.Errorf("read synthesis artifact: %w", err)
 	}
 	if r.opts.StoryResolution != "" {
 		return r.opts.StoryResolution, nil
 	}
 	in, err := r.ws.LoadIntent()
 	if err != nil {
-		return "", fmt.Errorf("读取导入意图: %w", err)
+		return "", fmt.Errorf("read import intent: %w", err)
 	}
 	return in.StoryResolution, nil
 }
 
-// resolveStoryStatus 在 uncertain 且已有显式裁定时落盘 story-resolution.json（绑定当前 synthesis），
-// 使下游 NextAction 自然放行；无裁定则展示等待并停止。
+// resolveStoryStatus persists story-resolution.json when uncertain has an explicit choice; otherwise emits awaiting status and pauses.
 func (r *runner) resolveStoryStatus() bool {
 	choice, err := r.storyChoice()
 	if err != nil {
-		r.fail("读取故事状态裁定", err)
+		r.fail("read story status resolution", err)
 		return false
 	}
 	if choice != storyOpen && choice != storyClosed {
-		r.emit(StageAwaitingStoryStatus, 0, 0, "综合判定故事状态为 uncertain，请用 --story=open|closed 明确后重试", nil)
+		r.emit(StageAwaitingStoryStatus, 0, 0, "Synthesis determined story status is uncertain; retry with --story=open|closed", nil)
 		return false
 	}
 	raw, err := r.ws.readBytes(fileSynthesis)
 	if err != nil {
-		r.fail("读取综合结果", err)
+		r.fail("read synthesis result", err)
 		return false
 	}
 	if err := writeArtifact(r.ws, fileStoryResolve, Digest(raw), StoryResolution{Choice: choice}); err != nil {
-		r.fail("落盘故事状态裁定", err)
+		r.fail("persist story status resolution", err)
 		return false
 	}
 	return true
 }
 
-// resolveStory 依据综合结果与用户显式裁定给出故事收束状态（RFC §10.4）。
+// resolveStory determines whether the story is closed from synthesis and any explicit user resolution (RFC §10.4).
 func (r *runner) resolveStory(syn *BookSynthesis) (bool, error) {
 	switch syn.StoryStatus {
 	case storyClosed:
@@ -713,25 +696,24 @@ func (r *runner) resolveStory(syn *BookSynthesis) (bool, error) {
 		case storyOpen:
 			return false, nil
 		default:
-			return false, fmt.Errorf("故事状态 uncertain，需 --story=open|closed")
+			return false, fmt.Errorf("story status is uncertain; --story=open|closed is required")
 		}
 	default:
-		return false, fmt.Errorf("未知 story_status：%q", syn.StoryStatus)
+		return false, fmt.Errorf("unknown story_status: %q", syn.StoryStatus)
 	}
 }
 
-// setCompletionHold 设置一次导入完成 Hold；仅 --continue 才跳过（RFC §12.4）。
-// 错误必须传播——Hold 是"导入后不误续写"的唯一保障，静默失败等于保护失效。
+// setCompletionHold sets a one-time import completion Hold unless --continue is specified (RFC §12.4).
 func (r *runner) setCompletionHold() error {
 	in, err := r.ws.LoadIntent()
 	if err != nil {
-		return fmt.Errorf("读取导入意图: %w", err)
+		return fmt.Errorf("read import intent: %w", err)
 	}
 	if r.opts.ContinueAfter || (in != nil && in.ContinueAfterImport) {
 		return nil
 	}
 	return r.deps.Store.RunMeta.SetAdvanceHold(domain.AdvanceHold{
 		After:  domain.AdvanceHoldAtBoundary,
-		Reason: "外部小说导入完成，等待验收后续写",
+		Reason: "External novel import completed; awaiting review before continuing",
 	})
 }

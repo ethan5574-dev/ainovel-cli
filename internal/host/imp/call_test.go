@@ -45,7 +45,7 @@ func TestCallStructuredNotifiesRetries(t *testing.T) {
 		if !retryAt.IsZero() {
 			retries++
 		}
-		if strings.Contains(s, "重问") {
+		if strings.Contains(s, "re-asking") {
 			reasks++
 		}
 	}}
@@ -65,14 +65,14 @@ func TestBriefErrIncludesAdapterFacts(t *testing.T) {
 		Type: litellm.ErrorTypeProvider, StatusCode: 502,
 		Provider: "openai", Model: "gpt-x", Message: "Provider returned error",
 	}
-	got := briefErr(fmt.Errorf("外层包装：%w", le))
-	for _, want := range []string{"上游服务错误", "HTTP 502", "openai", "gpt-x", "Provider returned error"} {
+	got := briefErr(fmt.Errorf("outer wrap: %w", le))
+	for _, want := range []string{"upstream provider error", "HTTP 502", "openai", "gpt-x", "Provider returned error"} {
 		if !strings.Contains(got, want) {
-			t.Fatalf("回显应包含 %q，得 %q", want, got)
+			t.Fatalf("message should contain %q, got %q", want, got)
 		}
 	}
-	if !strings.HasPrefix(got, "上游服务错误") {
-		t.Fatalf("结构化事实应在前，得 %q", got)
+	if !strings.HasPrefix(got, "upstream provider error") {
+		t.Fatalf("structured facts should come first, got %q", got)
 	}
 	if got := briefErr(errors.New("普通错误")); got != "普通错误" {
 		t.Fatalf("非适配器错误应保持原样，得 %q", got)
@@ -104,8 +104,8 @@ func TestCallStructuredCarriesRawOnSemanticFailure(t *testing.T) {
 	if !errors.As(err, &se) {
 		t.Fatalf("应返回 errSemantic，得 %T：%v", err, err)
 	}
-	if se.Raw != "垃圾输出 not json" || !strings.Contains(se.Error(), "契约违约") {
-		t.Fatalf("Raw 应携带最后一次原始响应，得 %q", se.Raw)
+	if se.Raw != "垃圾输出 not json" || !strings.Contains(se.Error(), "contract violation") {
+		t.Fatalf("Raw should carry the last raw response, got %q (err=%v)", se.Raw, se.Error())
 	}
 }
 

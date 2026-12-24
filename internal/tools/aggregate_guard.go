@@ -17,7 +17,7 @@ func requireAggregateTarget(st *store.Store, kind flow.AggregateKind, volume, ar
 		return fmt.Errorf("load aggregate state: %w: %w", errs.ErrStoreRead, err)
 	}
 	if state.ReviewRecheck != nil {
-		return fmt.Errorf("须先完成当前正文返工复核: %w", errs.ErrToolPrecondition)
+		return fmt.Errorf("must complete the current prose rework recheck first: %w", errs.ErrToolPrecondition)
 	}
 	due := state.AggregateRefresh
 	if due == nil {

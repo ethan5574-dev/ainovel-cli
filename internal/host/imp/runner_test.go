@@ -157,8 +157,8 @@ func TestRunRejectsDifferentSource(t *testing.T) {
 			runErr = ev.Err
 		}
 	}
-	if runErr == nil || !strings.Contains(runErr.Error(), "内容不同") {
-		t.Fatalf("不同源文件应被明确拒绝，得 %v", runErr)
+	if runErr == nil || !strings.Contains(runErr.Error(), "different content") {
+		t.Fatalf("different source file should be explicitly rejected, got %v", runErr)
 	}
 }
 
@@ -181,8 +181,8 @@ func TestConfirmNotesGate(t *testing.T) {
 	if r.confirm() {
 		t.Fatal("--yes 不应放行带容错说明的切分")
 	}
-	if ev := <-r.events; !strings.Contains(ev.Message, "未自动放行") {
-		t.Fatalf("预览应说明未放行原因：%q", ev.Message)
+	if ev := <-r.events; !strings.Contains(ev.Message, "did not auto-accept") {
+		t.Fatalf("preview should explain why auto-accept was blocked: %q", ev.Message)
 	}
 	if !newRunner(Options{AutoConfirm: true}, nil).confirm() {
 		t.Fatal("--yes 应放行无容错说明的切分")

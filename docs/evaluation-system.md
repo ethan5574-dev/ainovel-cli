@@ -51,9 +51,10 @@
 **前提：`stylestat.Compute` 少于 5 章直接返回 nil**（`stylestat.go` `minChapters=5`，样本太小频率无意义）。因此文体回归**只在 ≥5 章的 Quality / Longform 层生效**，1 章的 Smoke 拿不到文体信号——这点决定了下文成本与默认策略。指标包括：
 
 - variant 的句式模式章均次数 vs baseline（`patterns[].per_chapter`）
-- 章末短句收尾占比（`ending.short_ratio` 逼近 1 是病）
+- 章末短句收尾占比与中位词数（`ending.short_ratio` 逼近 1 是病；`ending.median_words` 按词统计）
+- 高频重复短语（`top_phrases`，含 `count` 与跨章数 `chapters`）
 - 跨章逐字重复句条数（`repeated_sentences`）
-- 标题格式混用（`title_formats`）：运行时与离线评测都按已完成章节的终稿首个非空行统计，保留 Markdown 与章号；无可用首行时才回落到摘要标题，不使用计划大纲。章号识别兼容系统生成的“第 N 章”及无空格写法。
+- 标题格式混用（`title_formats`）：运行时与离线评测都按已完成章节的终稿首个非空行统计，保留 Markdown 与章号；无可用首行时才回落到摘要标题，不使用计划大纲。章号识别兼容 `Chapter N`、`Chương N` 及历史中文“第 N 章”写法。
 - 开篇时间词率（`opening_time_rate`）
 
 这些是零 LLM 成本、确定性、且正打在质量瓶颈上的指标。**LLM Judge 是补充，stylestat delta 是主线。**
@@ -124,7 +125,7 @@ A/B 的硬约束：同需求、同配置、同模型/provider、同风格、隔�
 |---|---|---|
 | 确定性检查 | Python 重新解析 JSON，与 diag 规则两份定义 | 直接 `diag.Diagnose(store)`，一份定义 |
 | variant 切换 | 拷整个源码树 + 重新 `go build` 两个二进制 | `bundle.OverridePrompt(...)` 内存覆盖后装配 host，零拷贝零重编译 |
-| 文体回归 | 需在 Python 重写 stylestat 的中文分句逻辑 | 直接 `stylestat.Compute` |
+| 文体回归 | 需在 Python 重写 stylestat 的按词分句与跨语种统计逻辑 | 直接 `stylestat.Compute` |
 | Judge rubric | 维度散落在 Python | 复用 `domain.DimensionScore`，与线上同源 |
 | 漂移风险 | 高：运行时改了事实模型，评测不跟 | 低：编译期就会暴露字段变更 |
 
@@ -400,7 +401,7 @@ ainovel-cli eval --cases evals/cases/quality \
 
 1. **不在评测层复制 diag 的通用诊断逻辑** —— 通用判断（pending 残留、phase/flow 一致、章节缺口、死循环）一律走 `diag`，事实判断只有一份定义。case 级契约断言（`expect.required_checkpoints` 等）允许直接读 `store`/checkpoint API，但只做**薄断言**——验证本 case 强相关的具体预期，绝不重写一遍 diag 已有的通用规则。
 2. **不重新实现确定性规则** —— diag 已有一组工件规则 + 运行时规则。缺规则就去 diag 加，评测层只消费。
-3. **不在 Python 里重写 stylestat 的中文文体逻辑** —— 直接调 Go 包。
+3. **不在 Python 里重写 stylestat 的按词文体统计逻辑** —— 直接调 Go 包。
 4. **不让 LLM Judge 决定流程是否通过** —— 门禁只认确定性证据。
 5. **不让评测介入控制流** —— 丢弃 diag 的 Action/Planner，不自动修 prompt、不回滚、不续跑、不发布。
 6. **不断言精确工具调用序列** —— 只断言契约（commit 发生、checkpoint 存在），保护"LLM 驱动流程"的押注。

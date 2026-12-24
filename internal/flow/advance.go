@@ -41,13 +41,13 @@ func ResolveAdvanceHold(hold *domain.AdvanceHold, progress *domain.Progress) (Ad
 		return AdvanceHoldKeep, err
 	}
 	if progress == nil {
-		return AdvanceHoldKeep, fmt.Errorf("缺少 Progress，无法解析一次性暂停")
+		return AdvanceHoldKeep, fmt.Errorf("missing Progress; cannot resolve one-time pause")
 	}
 	if progress.Phase == domain.PhaseComplete {
 		return AdvanceHoldConsume, nil
 	}
 	if progress.Phase != domain.PhaseWriting {
-		return AdvanceHoldKeep, fmt.Errorf("一次性暂停仅适用于 writing/complete 阶段（当前 %s）", progress.Phase)
+		return AdvanceHoldKeep, fmt.Errorf("one-time pause only applies to writing/complete phase (current %s)", progress.Phase)
 	}
 	switch hold.After {
 	case domain.AdvanceHoldAtBoundary:
@@ -63,6 +63,6 @@ func ResolveAdvanceHold(hold *domain.AdvanceHold, progress *domain.Progress) (Ad
 		}
 		return AdvanceHoldConsumeAndStop, nil
 	default:
-		return AdvanceHoldKeep, fmt.Errorf("不支持的一次性暂停条件 %q", hold.After)
+		return AdvanceHoldKeep, fmt.Errorf("unsupported one-time pause condition %q", hold.After)
 	}
 }

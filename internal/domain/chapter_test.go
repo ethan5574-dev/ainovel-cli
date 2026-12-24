@@ -1,6 +1,11 @@
 package domain
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	"golang.org/x/text/unicode/norm"
+)
 
 // 正文开头的章节标题行由系统统一生成：各种写法的标题行都剥掉，其他首行属正文。
 func TestChapterBody(t *testing.T) {
@@ -20,6 +25,8 @@ func TestChapterBody(t *testing.T) {
 		{"keep non-chapter heading", "# 序章\n他望着窗外。", "边村浮生", "# 序章\n他望着窗外。"},
 		{"keep h1 not matching title", "# 别的小标题\n正文。", "边村浮生", "# 别的小标题\n正文。"},
 		{"single line header only", "# 第 1 章", "", ""},
+		{"strip english h1 chapter title", "# Chapter 1 Storm Rising\n\nRain fell.", "Storm Rising", "Rain fell."},
+		{"strip vietnamese h1 chapter title", "# Chương 1 Gió Nổi\n\nMưa rơi.", "Gió Nổi", "Mưa rơi."},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -30,13 +37,61 @@ func TestChapterBody(t *testing.T) {
 	}
 }
 
-// 终稿统一写成「# 第 N 章 标题」加正文，重复规整结果不变。
+// Canonical final prose is formatted as "# Chapter N Title" followed by body, and is idempotent.
 func TestChapterTextIsCanonical(t *testing.T) {
 	got := ChapterText(186, "回流之前", "第 186 章《回流之前》\n\n回流的刻点。")
-	if want := "# 第 186 章 回流之前\n\n回流的刻点。"; got != want {
+	if want := "# Chapter 186: 回流之前\n\n回流的刻点。"; got != want {
 		t.Fatalf("ChapterText = %q, want %q", got, want)
 	}
 	if again := ChapterText(186, "回流之前", got); again != got {
 		t.Fatalf("ChapterText is not idempotent: %q", again)
+	}
+}
+
+func TestChapterTextLanguageHeadings(t *testing.T) {
+	vi := "Cô mở sổ tay và ngồi thẳng lên. Trời đã sáng, mưa đã tạnh từ lâu."
+	if got, want := ChapterText(19, "Gió nổi", vi), "# Chương 19: Gió nổi\n\n"+vi; got != want {
+		t.Fatalf("vi = %q, want %q", got, want)
+	}
+	// NFD input is normalized before detection.
+	nfd := norm.NFD.String(vi)
+	if got := ChapterText(1, "T", nfd); !strings.HasPrefix(got, "# Chương 1: T") {
+		t.Fatalf("NFD vi = %q", got)
+	}
+	// A few Vietnamese names in English prose do not flip the language.
+	en := "Nguyễn walked to the harbor with Đạt and watched the ships leave one by one at dawn."
+	if got := ChapterText(2, "Harbor", en); !strings.HasPrefix(got, "# Chapter 2: Harbor") {
+		t.Fatalf("en = %q", got)
+	}
+	// Idempotent, and an old colon heading with unchanged prose has an equal body.
+	once := ChapterText(19, "Gió nổi: phần 1", vi)
+	if again := ChapterText(19, "Gió nổi: phần 1", once); again != once {
+		t.Fatalf("not idempotent: %q", again)
+	}
+	old := "# Chương 19: Gió nổi: phần 1\n\n" + vi
+	if ChapterBody(old, "Gió nổi: phần 1") != ChapterBody(vi, "Gió nổi: phần 1") {
+		t.Fatal("body mismatch for old colon heading")
+	}
+	// Legacy Chinese heading still stripped.
+	if got := ChapterBody("第 3 章 旧\n\n正文。", "新: 题"); got != "正文。" {
+		t.Fatalf("legacy heading body = %q", got)
+	}
+	// Bare heading with punctuation/colon matching title is still stripped.
+	if got := ChapterBody("# Gió nổi: phần 1\n\n"+vi, "Gió nổi: phần 1"); got != vi {
+		t.Fatalf("bare colon heading not stripped: %q", got)
+	}
+}
+
+func TestDetectContentLanguage(t *testing.T) {
+	cases := map[string]string{
+		"他望着窗外，雨还在下。":               LangChinese,
+		"The rain kept falling.":    LangOther,
+		"Mưa vẫn rơi ngoài cửa sổ.": LangVietnamese,
+		"":                          LangOther,
+	}
+	for in, want := range cases {
+		if got := DetectContentLanguage(in); got != want {
+			t.Errorf("%q = %s, want %s", in, got, want)
+		}
 	}
 }

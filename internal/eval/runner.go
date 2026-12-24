@@ -29,13 +29,13 @@ type RunOptions struct {
 // foundation 等工件，复用旧目录会让残留产物污染 diag 与 novel_context。故运行前清空，保证隔离。
 func RunCase(cfg bootstrap.Config, bundle assets.Bundle, c Case, opts RunOptions) error {
 	if strings.TrimSpace(opts.OutputDir) == "" {
-		return fmt.Errorf("RunCase: 缺少 OutputDir")
+		return fmt.Errorf("RunCase: missing OutputDir")
 	}
 	if err := os.RemoveAll(opts.OutputDir); err != nil {
-		return fmt.Errorf("清理输出目录: %w", err)
+		return fmt.Errorf("clean output directory: %w", err)
 	}
 	if err := os.MkdirAll(opts.OutputDir, 0o755); err != nil {
-		return fmt.Errorf("创建输出目录: %w", err)
+		return fmt.Errorf("create output directory: %w", err)
 	}
 	cfg.OutputDir = opts.OutputDir
 	if c.Style != "" {
@@ -44,7 +44,7 @@ func RunCase(cfg bootstrap.Config, bundle assets.Bundle, c Case, opts RunOptions
 
 	eng, err := host.New(cfg, bundle, host.WithFileLog("headless.log", false))
 	if err != nil {
-		return fmt.Errorf("装配 host: %w", err)
+		return fmt.Errorf("build host: %w", err)
 	}
 	defer eng.Close()
 	if logErr := eng.FileLogError(); logErr != nil {
@@ -56,10 +56,10 @@ func RunCase(cfg bootstrap.Config, bundle assets.Bundle, c Case, opts RunOptions
 		return err
 	}
 	if err := eng.PrepareUserRules(prompt); err != nil {
-		return fmt.Errorf("准备用户规则: %w", err)
+		return fmt.Errorf("prepare user rules: %w", err)
 	}
 	if err := eng.StartPrepared(prompt); err != nil {
-		return fmt.Errorf("启动: %w", err)
+		return fmt.Errorf("start: %w", err)
 	}
 
 	return drive(eng, c.MaxChapters, opts)
@@ -93,7 +93,7 @@ func drive(eng driveEngine, maxChapters int, opts RunOptions) error {
 	// finish 在 drain 到 Done（或通道关闭）后调用：超时则返回 error，否则正常结束。
 	finish := func() error {
 		if timedOut {
-			return fmt.Errorf("运行超时（%s）", opts.Timeout)
+			return fmt.Errorf("run timed out (%s)", opts.Timeout)
 		}
 		return nil
 	}

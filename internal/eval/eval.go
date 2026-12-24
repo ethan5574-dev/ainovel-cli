@@ -19,24 +19,24 @@ import (
 // 清晰流程：加载配置 → 加载 case → 按 single/A-B 编排运行 → 采集 → 评分 → 聚合 → 报告。
 func Command(argv []string) int {
 	fs := flag.NewFlagSet("eval", flag.ContinueOnError)
-	casesPath := fs.String("cases", "", "case 目录或单个 .json 文件（必填）")
-	variantDir := fs.String("variant", "", "variant prompt 覆盖目录（含 writer.md 等核心提示词）")
-	configPath := fs.String("config", "", "配置文件路径（缺省用默认路径）")
-	outDir := fs.String("out", "", "报告输出目录（缺省 workspace/evals/<run_id>）")
-	maxChapters := fs.Int("max-chapters", -1, "覆盖所有 case 的章数上限（-1=不覆盖）")
-	timeout := fs.Duration("timeout", 30*time.Minute, "单 case 墙钟上限（0=不限）")
-	repeat := fs.Int("repeat", 1, "每个 case 重复运行次数（降低模型随机性影响）")
-	ci := fs.Bool("ci", false, "CI 模式：抑制逐事件进度输出，仅打印最终结论（退出码已反映门禁，无需此 flag 也生效）")
+	casesPath := fs.String("cases", "", "case directory or single .json file (required)")
+	variantDir := fs.String("variant", "", "variant prompt override directory (e.g. writer.md and other core prompts)")
+	configPath := fs.String("config", "", "config file path (defaults to standard path)")
+	outDir := fs.String("out", "", "report output directory (defaults to workspace/evals/<run_id>)")
+	maxChapters := fs.Int("max-chapters", -1, "override max chapters for all cases (-1=no override)")
+	timeout := fs.Duration("timeout", 30*time.Minute, "wall-clock timeout per case (0=unlimited)")
+	repeat := fs.Int("repeat", 1, "number of times to repeat each case (reduces model variance)")
+	ci := fs.Bool("ci", false, "CI mode: suppress per-event progress output and print only the final summary (exit code reflects gate even without this flag)")
 	if err := fs.Parse(argv); err != nil {
 		return 2
 	}
 	if strings.TrimSpace(*casesPath) == "" {
-		fmt.Fprintln(os.Stderr, "eval: 缺少 --cases")
+		fmt.Fprintln(os.Stderr, "eval: missing --cases")
 		fs.Usage()
 		return 2
 	}
 	if *repeat <= 0 {
-		fmt.Fprintln(os.Stderr, "eval: --repeat 必须大于 0")
+		fmt.Fprintln(os.Stderr, "eval: --repeat must be greater than 0")
 		return 2
 	}
 
@@ -48,19 +48,19 @@ func Command(argv []string) int {
 	}
 	cfg, err := loadConfig()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "eval: 加载配置失败: %v\n", err)
+		fmt.Fprintf(os.Stderr, "eval: failed to load config: %v\n", err)
 		return 2
 	}
 
 	cases, err := LoadCases(*casesPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "eval: 加载 case 失败: %v\n", err)
+		fmt.Fprintf(os.Stderr, "eval: failed to load cases: %v\n", err)
 		return 2
 	}
 
 	variantPrompts, err := loadVariant(*variantDir)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "eval: 加载 variant 失败: %v\n", err)
+		fmt.Fprintf(os.Stderr, "eval: failed to load variant: %v\n", err)
 		return 2
 	}
 
@@ -122,7 +122,7 @@ func Command(argv []string) int {
 
 			varBundle := assets.Load(style, assets.LoadOptions{})
 			if err := applyVariant(&varBundle, variantPrompts); err != nil {
-				fmt.Fprintf(os.Stderr, "eval: variant 覆盖失败: %v\n", err)
+				fmt.Fprintf(os.Stderr, "eval: failed to apply variant override: %v\n", err)
 				return 2
 			}
 			varDir := runDir(*outDir, c.ID, ArmVariant, i, *repeat)
@@ -138,11 +138,11 @@ func Command(argv []string) int {
 
 	suite := Aggregate(runID, mode, variantName, *repeat, caseResults)
 	if err := WriteReport(suite, *outDir); err != nil {
-		fmt.Fprintf(os.Stderr, "eval: 写报告失败: %v\n", err)
+		fmt.Fprintf(os.Stderr, "eval: failed to write report: %v\n", err)
 		return 2
 	}
 
-	fmt.Fprintf(os.Stderr, "\n%s\n报告: %s\n", Summary(suite), filepath.Join(*outDir, "report.md"))
+	fmt.Fprintf(os.Stderr, "\n%s\nReport: %s\n", Summary(suite), filepath.Join(*outDir, "report.md"))
 	if suite.Gate == Fail {
 		return 1
 	}
@@ -193,7 +193,7 @@ func loadVariant(dir string) (map[string]string, error) {
 		out[e.Name()] = string(data)
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("variant 目录无 *.md 文件: %s", dir)
+		return nil, fmt.Errorf("variant directory contains no *.md files: %s", dir)
 	}
 	return out, nil
 }

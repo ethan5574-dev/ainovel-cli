@@ -169,7 +169,7 @@ func TestCollectFailsLoudWhenCompletedChapterMissing(t *testing.T) {
 		t.Fatalf("save progress: %v", err)
 	}
 	col := Collect(dir, nil)
-	if !containsString(col.LoadErrors, "progress 标记已完成但终稿为空") {
+	if !containsString(col.LoadErrors, "progress marks chapter complete but final draft is empty") {
 		t.Fatalf("缺终稿应进入 LoadErrors，实际 %v", col.LoadErrors)
 	}
 }

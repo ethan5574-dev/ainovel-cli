@@ -7,25 +7,25 @@ import (
 )
 
 var premiseHeadingAliases = map[string]string{
-	// Chinese keys
-	"题材定位":    "Genre Positioning",
-	"题材和基调":   "Genre and Tone",
-	"核心冲突":    "Core Conflict",
-	"主角目标":    "Protagonist Goal",
-	"结局方向":    "Ending Direction",
-	"终局方向":    "Ending Direction",
-	"写作禁区":    "Writing Forbidden Zones",
-	"差异化卖点":   "Differentiated Selling Point",
-	"差异化钩子":   "Differentiated Hook",
-	"核心兑现承诺":  "Core Promise to Deliver",
-	"故事引擎":    "Story Engine",
-	"关系/成长主线": "Relationship/Growth Mainline",
-	"升级路径":    "Upgrade Path",
-	"中段转折":    "Midpoint Twist",
-	"中期转向":    "Midpoint Twist",
-	"终局命题":    "Ending Theme",
-	"短篇适配性":   "Short Story Suitability",
-	"本作为什么适合短篇/单卷收束": "Short Story Suitability",
+	// han-whitelist: legacy Chinese premise section headings for reading existing books
+	"题材定位":            "Genre Positioning",          // han-whitelist: legacy Chinese premise heading
+	"题材和基调":           "Genre and Tone",             // han-whitelist: legacy Chinese premise heading
+	"核心冲突":            "Core Conflict",              // han-whitelist: legacy Chinese premise heading
+	"主角目标":            "Protagonist Goal",           // han-whitelist: legacy Chinese premise heading
+	"结局方向":            "Ending Direction",           // han-whitelist: legacy Chinese premise heading
+	"终局方向":            "Ending Direction",           // han-whitelist: legacy Chinese premise heading
+	"写作禁区":            "Writing Forbidden Zones",    // han-whitelist: legacy Chinese premise heading
+	"差异化卖点":           "Differentiated Selling Point", // han-whitelist: legacy Chinese premise heading
+	"差异化钩子":           "Differentiated Hook",        // han-whitelist: legacy Chinese premise heading
+	"核心兑现承诺":          "Core Promise to Deliver",    // han-whitelist: legacy Chinese premise heading
+	"故事引擎":            "Story Engine",               // han-whitelist: legacy Chinese premise heading
+	"关系/成长主线":         "Relationship/Growth Mainline", // han-whitelist: legacy Chinese premise heading
+	"升级路径":            "Upgrade Path",               // han-whitelist: legacy Chinese premise heading
+	"中段转折":            "Midpoint Twist",             // han-whitelist: legacy Chinese premise heading
+	"中期转向":            "Midpoint Twist",             // han-whitelist: legacy Chinese premise heading
+	"终局命题":            "Ending Theme",               // han-whitelist: legacy Chinese premise heading
+	"短篇适配性":           "Short Story Suitability",    // han-whitelist: legacy Chinese premise heading
+	"本作为什么适合短篇/单卷收束": "Short Story Suitability",    // han-whitelist: legacy Chinese premise heading
 
 	// English keys
 	"Genre Positioning":            "Genre Positioning",

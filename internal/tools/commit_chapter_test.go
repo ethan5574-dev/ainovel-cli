@@ -547,15 +547,15 @@ func TestCommitChapterRefreshesSharedStyleStatsAfterRewrite(t *testing.T) {
 	if err := s.Progress.SetFlow(domain.FlowRewriting); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Drafts.SaveDraft(2, "# 第二章\n他不是退缩，而是在等待。\n改写后的故事继续。"); err != nil {
+	if err := s.Drafts.SaveDraft(2, "# Chương 2\nCô không phải sợ hãi mà đang chờ đợi.\nCâu chuyện tiếp tục."); err != nil {
 		t.Fatal(err)
 	}
 	args, _ := json.Marshal(map[string]any{
 		"chapter":    2,
-		"title":      "第二章",
-		"summary":    "完成增量统计测试重写",
-		"characters": []string{"主角"},
-		"key_events": []string{"完成重写"},
+		"title":      "Chương 2",
+		"summary":    "Hoàn thành viết lại cho kiểm thử thống kê tăng dần",
+		"characters": []string{"Nhân vật chính"},
+		"key_events": []string{"Viết lại xong"},
 	})
 	if _, err := NewCommitChapterTool(s, styleStats).Execute(context.Background(), args); err != nil {
 		t.Fatal(err)
@@ -567,7 +567,7 @@ func TestCommitChapterRefreshesSharedStyleStatsAfterRewrite(t *testing.T) {
 	}
 	found := false
 	for _, pattern := range after.Patterns {
-		if strings.HasPrefix(pattern.Name, "矫正句") && pattern.Total == 1 {
+		if pattern.Name == "not_x_but_y" && pattern.Total == 1 {
 			found = true
 			break
 		}
@@ -1601,7 +1601,7 @@ func TestCommitChapterWritesCanonicalHeading(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "# 第 1 章 雨夜归人\n\n他望着窗外。"; final != want {
+	if want := "# Chapter 1: 雨夜归人\n\n他望着窗外。"; final != want {
 		t.Fatalf("final = %q, want %q", final, want)
 	}
 }

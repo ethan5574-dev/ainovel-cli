@@ -32,6 +32,7 @@ func renderEPUB(
 ) ([]byte, error) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
+	lang := exportLanguage(chapters, bodies)
 
 	// 1. mimetype must be the first item in zip + Store (uncompressed) + exact content without BOM
 	mt, err := zw.CreateHeader(&zip.FileHeader{
@@ -54,7 +55,7 @@ func renderEPUB(
 
 	hasCover := strings.TrimSpace(book.Title) != ""
 	if hasCover {
-		if err := zipDeflate(zw, "OEBPS/cover.xhtml", renderCoverXHTML(book.Title)); err != nil {
+		if err := zipDeflate(zw, "OEBPS/cover.xhtml", renderCoverXHTML(lang, book.Title)); err != nil {
 			return nil, err
 		}
 	}
@@ -63,17 +64,17 @@ func renderEPUB(
 		loc, hasLoc := locations[ch]
 		title := strings.TrimSpace(titleIdx[ch])
 		body := domain.ChapterBody(strings.TrimSpace(bodies[ch]), title)
-		xhtml := renderChapterXHTML(ch, title, loc, hasLoc, body)
+		xhtml := renderChapterXHTML(lang, ch, title, loc, hasLoc, body)
 		if err := zipDeflate(zw, "OEBPS/"+chapterFileName(ch), xhtml); err != nil {
 			return nil, err
 		}
 	}
 
-	if err := zipDeflate(zw, "OEBPS/nav.xhtml", renderNavXHTML(hasCover, chapters, titleIdx)); err != nil {
+	if err := zipDeflate(zw, "OEBPS/nav.xhtml", renderNavXHTML(lang, hasCover, chapters, titleIdx)); err != nil {
 		return nil, err
 	}
 
-	if err := zipDeflate(zw, "OEBPS/content.opf", renderOPF(book, hasCover, chapters)); err != nil {
+	if err := zipDeflate(zw, "OEBPS/content.opf", renderOPF(lang, book, hasCover, chapters)); err != nil {
 		return nil, err
 	}
 
@@ -121,26 +122,23 @@ p { text-indent: 2em; margin: 0.5em 0; }
 
 // Chapter XHTML ──────────────────────────────────────────
 
-func renderChapterXHTML(ch int, title string, loc chapterLocation, hasLoc bool, body string) string {
+func renderChapterXHTML(lang string, ch int, title string, loc chapterLocation, hasLoc bool, body string) string {
 	var b strings.Builder
-	displayTitle := fmt.Sprintf("Chapter %d", ch)
-	if title != "" {
-		displayTitle = fmt.Sprintf("Chapter %d: %s", ch, title)
-	}
+	displayTitle := domain.ChapterLabel(lang, ch, title)
 
 	fmt.Fprintf(&b, `<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en">
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="%s">
 <head>
   <title>%s</title>
   <link rel="stylesheet" type="text/css" href="style.css"/>
 </head>
 <body>
-`, html.EscapeString(displayTitle))
+`, lang, html.EscapeString(displayTitle))
 
 	if hasLoc && loc.IsFirstOfVolume {
-		fmt.Fprintf(&b, "  <div class=\"volume-divider\">Volume %d: %s</div>\n",
-			loc.VolumeIdx, html.EscapeString(strings.TrimSpace(loc.VolumeTitle)))
+		fmt.Fprintf(&b, "  <div class=\"volume-divider\">%s</div>\n",
+			html.EscapeString(domain.VolumeLabel(lang, loc.VolumeIdx, loc.VolumeTitle)))
 	}
 
 	fmt.Fprintf(&b, "  <h1 class=\"chapter-title\">%s</h1>\n", html.EscapeString(displayTitle))
@@ -171,17 +169,17 @@ func splitParagraphs(body string) []string {
 
 // Cover ──────────────────────────────────────────────────
 
-func renderCoverXHTML(novelName string) string {
+func renderCoverXHTML(lang, novelName string) string {
 	var b strings.Builder
-	b.WriteString(`<?xml version="1.0" encoding="utf-8"?>
+	fmt.Fprintf(&b, `<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en">
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="%s">
 <head>
-  <title>Cover</title>
+  <title>%s</title>
   <link rel="stylesheet" type="text/css" href="style.css"/>
 </head>
 <body>
-`)
+`, lang, html.EscapeString(tocCover(lang)))
 	if name := strings.TrimSpace(novelName); name != "" {
 		fmt.Fprintf(&b, "  <h1 class=\"book-title\">%s</h1>\n", html.EscapeString(name))
 	}
@@ -191,32 +189,29 @@ func renderCoverXHTML(novelName string) string {
 
 // nav.xhtml（EPUB 3 navigation）───────────────────────────
 
-func renderNavXHTML(hasCover bool, chapters []int, titleIdx chapterTitleIndex) string {
+func renderNavXHTML(lang string, hasCover bool, chapters []int, titleIdx chapterTitleIndex) string {
 	var b strings.Builder
-	b.WriteString(`<?xml version="1.0" encoding="utf-8"?>
+	fmt.Fprintf(&b, `<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="en">
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="%s">
 <head>
-  <title>Table of Contents</title>
+  <title>%s</title>
   <link rel="stylesheet" type="text/css" href="style.css"/>
 </head>
 <body>
   <nav epub:type="toc">
-    <h1>Table of Contents</h1>
+    <h1>%s</h1>
     <ol>
-`)
+`, lang, html.EscapeString(tocTitle(lang)), html.EscapeString(tocTitle(lang)))
 	if hasCover {
-		b.WriteString("      <li><a href=\"cover.xhtml\">Cover</a></li>\n")
+		b.WriteString("      <li><a href=\"cover.xhtml\">" + tocCover(lang) + "</a></li>\n")
 	}
 
 	// Flat chapter list. Grouping by volumes/arcs in readers is less clean than a single-level TOC (readers fold them anyway),
 	// and nested <ol> for EPUB 3 nav renders strangely in some readers. Keep it simple.
 	for _, ch := range chapters {
 		title := strings.TrimSpace(titleIdx[ch])
-		display := fmt.Sprintf("Chapter %d", ch)
-		if title != "" {
-			display = fmt.Sprintf("Chapter %d: %s", ch, title)
-		}
+		display := domain.ChapterLabel(lang, ch, title)
 		fmt.Fprintf(&b, "      <li><a href=\"%s\">%s</a></li>\n",
 			chapterFileName(ch), html.EscapeString(display))
 	}
@@ -231,7 +226,7 @@ func renderNavXHTML(hasCover bool, chapters []int, titleIdx chapterTitleIndex) s
 
 // content.opf ────────────────────────────────────────────
 
-func renderOPF(book domain.BookMetadata, hasCover bool, chapters []int) string {
+func renderOPF(lang string, book domain.BookMetadata, hasCover bool, chapters []int) string {
 	bookID := bookIdentifier(book.Title)
 	modified := time.Now().UTC().Format("2006-01-02T15:04:05Z")
 
@@ -242,11 +237,11 @@ func renderOPF(book domain.BookMetadata, hasCover bool, chapters []int) string {
 
 	var b strings.Builder
 	fmt.Fprintf(&b, `<?xml version="1.0" encoding="utf-8"?>
-<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid" xml:lang="en">
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid" xml:lang="%s">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
     <dc:identifier id="bookid">%s</dc:identifier>
     <dc:title>%s</dc:title>
-    <dc:language>en</dc:language>
+    <dc:language>%s</dc:language>
     <dc:creator>ainovel-cli</dc:creator>
     <dc:description>%s</dc:description>
     <meta property="dcterms:modified">%s</meta>
@@ -254,7 +249,7 @@ func renderOPF(book domain.BookMetadata, hasCover bool, chapters []int) string {
   <manifest>
     <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
     <item id="css" href="style.css" media-type="text/css"/>
-`, html.EscapeString(bookID), html.EscapeString(title), html.EscapeString(book.Synopsis), modified)
+`, lang, html.EscapeString(bookID), html.EscapeString(title), lang, html.EscapeString(book.Synopsis), modified)
 
 	if hasCover {
 		b.WriteString(`    <item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>` + "\n")
@@ -289,4 +284,18 @@ func bookIdentifier(novelName string) string {
 	// Format as UUID style (8-4-4-4-12), no strict RFC 4122 requirement -- EPUB only requires it to be stable and unique.
 	return fmt.Sprintf("urn:uuid:%x-%x-%x-%x-%x",
 		sum[0:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
+}
+
+func tocTitle(lang string) string {
+	if lang == domain.LangVietnamese {
+		return "Mục lục"
+	}
+	return "Table of Contents"
+}
+
+func tocCover(lang string) string {
+	if lang == domain.LangVietnamese {
+		return "Bìa"
+	}
+	return "Cover"
 }

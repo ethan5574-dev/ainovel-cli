@@ -1,34 +1,36 @@
-// Package stylestat 对已写正文做全书级风格统计，产出纯事实。
-//
-// 动机：弧内评审窗口（~10 章）对全书级模式固化天然失明——句式 tic 章均几十次、
-// 章末形态同构、跨章复读，单章看每处都"正常"，只有全书统计能暴露。统计归代码
-// （确定性、零幻觉），裁定归 LLM（editor 按数字判维度分，writer 据此自避免）。
-// Compute 供离线评测一次性全量计算；运行时使用 Tracker 按章节增量维护。
+// Package stylestat computes whole-book deterministic style statistics as pure facts.
+// Compute serves offline evaluation; Tracker maintains the exact same stats incrementally.
 package stylestat
 
 import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/voocel/ainovel-cli/internal/utils"
 )
 
-// minChapters 少于此章数不出统计——样本太小，频率没有意义。
+// minChapters skips stats when sample size is too small to be meaningful.
 const minChapters = 5
 
-// phraseWindow 动态短语挖掘只看最近 N 章：writer 需要避免的是"现在的口头禅"。
+// phraseWindow limits repeated phrase mining to the most recent N chapters.
 const phraseWindow = 20
 
-// Input 统计输入。Chapters 按章号升序；Stopwords 为角色名等专有名词，
-// 动态短语挖掘时跳过（出场人名天然高频，不是文风问题）。
+// shortEndingWords treats a closing line with at most this many words as a short ending.
+const shortEndingWords = 12
+
+// Input supplies chapter texts in ascending chapter order.
 type Input struct {
 	Chapters  []string
-	Titles    []string // 已完成章节的终稿首行，保留 Markdown 与章号；缺失时回落到摘要标题
-	Stopwords []string
+	Titles    []string // First non-empty line of completed chapters; falls back to summary title.
+	Stopwords []string // Character names and aliases skipped during phrase mining.
 }
 
-// Stats 全书风格统计结果。所有字段都是事实计数，不含任何裁定或指令。
+// Stats holds deterministic style statistics across the book.
 type Stats struct {
 	Chapters          int            `json:"chapters"`
 	Patterns          []PatternStat  `json:"patterns,omitempty"`
@@ -39,79 +41,132 @@ type Stats struct {
 	TitleFormats      *TitleStat     `json:"title_formats,omitempty"`
 }
 
-// PatternStat 固定句式模式类的全书计数（通用 AI 文风 tic）。
+// PatternStat counts occurrences of a sentence-level style pattern across the book.
 type PatternStat struct {
 	Name       string  `json:"name"`
 	Total      int     `json:"total"`
 	PerChapter float64 `json:"per_chapter"`
 }
 
-// PhraseStat 最近 phraseWindow 章内挖掘出的高频短语。
+// PhraseStat holds a recurring 3–5 word phrase in the recent phraseWindow chapters.
 type PhraseStat struct {
-	Text  string `json:"text"`
-	Count int    `json:"count"`
+	Text     string `json:"text"`
+	Count    int    `json:"count"`
+	Chapters int    `json:"chapters"`
 }
 
-// SentenceStat 跨章逐字重复的长句（复读交代的直接证据）。
+// SentenceStat holds a sentence (>= 6 words) repeated across >= 3 chapters.
 type SentenceStat struct {
 	Text     string `json:"text"`
 	Chapters int    `json:"chapters"`
 	Count    int    `json:"count"`
 }
 
-// EndingStat 章末行形态分布。短结尾本身合法，全书同构才是问题。
+// EndingStat summarizes closing line length in words.
 type EndingStat struct {
 	ShortRatio  float64 `json:"short_ratio"`
-	MedianRunes int     `json:"median_runes"`
+	MedianWords int     `json:"median_words"`
 }
 
-// TitleStat 章节标题「第N章」前缀混用计数（混用=机制痕迹暴露在产物里）。
+// TitleStat counts mixed chapter-number prefix usage across chapter titles.
 type TitleStat struct {
 	WithPrefix    int `json:"with_prefix"`
 	WithoutPrefix int `json:"without_prefix"`
 }
 
-// patternDefs 通用 AI 文风句式模式。计数是近似（正则不做语法分析），
-// 用途是本书自身的纵向基线对比，绝对精度不重要。
-var patternDefs = []struct {
-	name string
-	re   *regexp.Regexp
-}{
-	{"矫正句『不是…(而)是…』", regexp.MustCompile(`不是[^。！？\n]{1,24}?[，、]?(?:而)?是`)},
-	{"计时量词『X息/X瞬』", regexp.MustCompile(`[一两二三四五六七八九十几数半][息瞬]`)},
-	{"明喻『像一/仿佛/如同/宛如』", regexp.MustCompile(`像一|仿佛|如同|宛如`)},
-	{"沉默节拍『沉默了/没有说话/没有回头』", regexp.MustCompile(`沉默了|没有说话|没有回头`)},
-	{"神态模板『眼中闪过/嘴角勾起/咬了咬唇』", regexp.MustCompile(`眼[中底]闪过|目光一凝|瞳孔一缩|眼眶微红|嘴角[微轻一]?[勾扬翘]|咬了咬唇|不可置信`)},
-	{"躯体反应『心头一紧/身子一颤/倒吸凉气』", regexp.MustCompile(`心头一[紧沉颤]|身子一[颤震僵]|倒吸(?:了)?一口凉气`)},
-	{"思维标记『心想/意识到/感到/觉得』", regexp.MustCompile(`心想|意识到|感到|觉得`)},
-	{"抽象套话『一种说不出的/的意义在于』", regexp.MustCompile(`一种说不出的|说不清[的道]|的意义在于|真正的[^。！？\n]{1,10}是`)},
+// patternDef defines a single style tic matcher. countFn overrides re when custom boundary scanning is needed.
+type patternDef struct {
+	name    string
+	re      *regexp.Regexp
+	countFn func(string) int
+}
+
+// patternDefs defines combined Vietnamese and English sentence-level style tics.
+var patternDefs = []patternDef{
+	{name: "not_x_but_y", countFn: countNotXButY},
+	{name: "beat_pause", re: regexp.MustCompile(`một (?:nhịp|lúc|lát|hồi|thoáng)|for a (?:moment|beat|second)`)},
+	{name: "silence_beat", re: regexp.MustCompile(`im lặng|không nói gì|không trả lời|không đáp|không ai nói|fell silent|said nothing|in silence|didn't answer`)},
+	{name: "simile_hedge", re: regexp.MustCompile(`như thể|tựa như|giống như|hệt như|như một|as if|as though|seemed like|like a`)},
+	{name: "thought_filter", re: regexp.MustCompile(`cảm thấy|nhận ra|thầm nghĩ|nghĩ thầm|felt like|realized that|thought to (?:himself|herself|themselves)`)},
+	{name: "gesture_tic", re: regexp.MustCompile(`gật đầu|lắc đầu|cúi xuống|ngẩng lên|quay lại|nhìn xuống|nodded|shook (?:his|her|their) head|looked down|looked up|turned around`)},
+}
+
+var apostropheReplacer = strings.NewReplacer(
+	"\u2019", "'", // right single quotation mark (curly apostrophe)
+	"\u2018", "'", // left single quotation mark
+	"\u02bc", "'", // modifier letter apostrophe
+)
+
+func normalizeForMatch(s string) string {
+	return apostropheReplacer.Replace(strings.ToLower(norm.NFC.String(s)))
 }
 
 var (
-	sentenceSplit = regexp.MustCompile(`[。！？\n]+`)
-	openingTimeRe = regexp.MustCompile(`夜|清晨|黎明|天亮|醒来|晨光|一整夜`)
-	titlePrefixRe = regexp.MustCompile(`^#{0,6}\s*第\s*[零〇一二三四五六七八九十百千万两\d]+\s*章`)
+	// Whitelisted CJK punctuation: retained to split legacy Chinese chapters cleanly.
+	sentenceSplit = regexp.MustCompile(`[.!?…\n。！？]+`)
+	openingTimeRe = regexp.MustCompile(`(?:sáng sớm|buổi sáng|bình minh|rạng sáng|đêm qua|nửa đêm|cả đêm|tối hôm|chiều muộn|trời sáng|tỉnh dậy|thức dậy|ánh nắng|mưa sáng|hôm sau|sáng hôm sau|morning|dawn|midnight|night|woke up|sunrise|the next day|sunlight)`)
+	// han-whitelist: detect legacy Chinese chapter headings
+	titlePrefixRe = regexp.MustCompile(`(?i)^#{0,6}\s*(?:chương\s+\d+|chapter\s+\d+|第\s*[零〇一二三四五六七八九十百千万两\d]+\s*章)`)
 )
 
-// shortEndingRunes 末行不超过此字数计为"短结尾"。
-const shortEndingRunes = 30
+// numberWords filters Vietnamese and English spelled-out numbers out of repeated phrases.
+var numberWords = map[string]struct{}{
+	// Vietnamese
+	"không": {}, "một": {}, "hai": {}, "ba": {}, "bốn": {}, "năm": {}, "sáu": {}, "bảy": {}, "tám": {}, "chín": {},
+	"mười": {}, "mươi": {}, "mốt": {}, "lăm": {}, "trăm": {}, "ngàn": {}, "nghìn": {}, "lẻ": {}, "linh": {},
+	"phần": {}, "phân": {}, "mét": {},
+	// English
+	"zero": {}, "one": {}, "two": {}, "three": {}, "four": {}, "five": {}, "six": {}, "seven": {}, "eight": {}, "nine": {},
+	"ten": {}, "hundred": {}, "thousand": {},
+}
 
-// Compute 计算全书风格统计；章数不足时返回 nil。
+// edgeStopwords skips n-grams starting or ending on common function words.
+// Directional particles (lên, xuống, ra, vào, lại) are intentionally excluded so
+// physical gesture tics like "ngón tay lên" and "ngồi thẳng lên" are surfaced.
+var edgeStopwords = map[string]struct{}{
+	// Vietnamese
+	"và": {}, "của": {}, "là": {}, "có": {}, "thì": {}, "mà": {}, "ở": {}, "tại": {}, "trong": {}, "ngoài": {},
+	"trên": {}, "dưới": {}, "với": {}, "cho": {}, "để": {}, "từ": {}, "tới": {}, "đến": {}, "đi": {}, "rồi": {},
+	"đã": {}, "đang": {}, "sẽ": {}, "cũng": {}, "còn": {}, "nữa": {}, "này": {}, "đó": {}, "kia": {}, "ấy": {},
+	"những": {}, "các": {}, "cái": {}, "chiếc": {}, "con": {}, "người": {}, "cô": {}, "anh": {}, "chị": {}, "ông": {},
+	"bà": {}, "em": {}, "tôi": {}, "nó": {}, "hắn": {}, "họ": {}, "mình": {}, "không": {}, "chưa": {}, "một": {},
+	"như": {}, "bằng": {}, "theo": {}, "khi": {}, "nhưng": {}, "hay": {}, "hoặc": {}, "nên": {}, "vì": {}, "bị": {},
+	"được": {},
+	// English
+	"the": {}, "a": {}, "an": {}, "and": {}, "or": {}, "but": {}, "of": {}, "to": {}, "in": {}, "on": {}, "at": {},
+	"for": {}, "with": {}, "by": {}, "from": {}, "as": {}, "is": {}, "was": {}, "were": {}, "be": {}, "it": {},
+	"this": {}, "that": {}, "he": {}, "she": {}, "they": {}, "his": {}, "her": {}, "their": {}, "i": {}, "you": {},
+	"we": {}, "my": {}, "your": {},
+}
+
+// honorificTokens are ignored when collecting single-token proper-noun stopwords from character names/aliases.
+var honorificTokens = map[string]struct{}{
+	"ông": {}, "bà": {}, "anh": {}, "chị": {}, "cô": {}, "chú": {}, "bác": {}, "em": {},
+	"đại": {}, "uý": {}, "úy": {}, "thượng": {}, "tá": {}, "sĩ": {}, "giáo": {}, "thầy": {},
+	"mr": {}, "mrs": {}, "ms": {}, "dr": {}, "captain": {}, "officer": {},
+}
+
+// Compute calculates book-wide style stats; returns nil if fewer than minChapters chapters.
 func Compute(in Input) *Stats {
 	n := len(in.Chapters)
 	if n < minChapters {
 		return nil
 	}
-	all := strings.Join(in.Chapters, "\n")
 
 	s := &Stats{Chapters: n}
-	for _, def := range patternDefs {
-		total := len(def.re.FindAllStringIndex(all, -1))
+	totals := make([]int, len(patternDefs))
+	for _, ch := range in.Chapters {
+		lower := normalizeForMatch(ch)
+		for i, def := range patternDefs {
+			totals[i] += countPattern(lower, def)
+		}
+	}
+	for i, total := range totals {
 		if total == 0 {
 			continue
 		}
 		s.Patterns = append(s.Patterns, PatternStat{
-			Name:       def.name,
+			Name:       patternDefs[i].name,
 			Total:      total,
 			PerChapter: round1(float64(total) / float64(n)),
 		})
@@ -131,41 +186,421 @@ func recentWindow(chapters []string) []string {
 	return chapters[len(chapters)-phraseWindow:]
 }
 
-// minePhrases 在窗口内挖掘 3-6 字高频短语。
-// 过滤：含标点/空白、首尾虚词、命中专有名词；去重：与已选短语互为子串的丢弃。
-func minePhrases(chapters []string, stopwords []string) []PhraseStat {
-	text := strings.Join(chapters, "\n")
-	runes := []rune(text)
-	threshold := max(8, len(chapters)/2)
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.Is(unicode.Mn, r)
+}
 
-	counts := make(map[string]int)
-	for size := 3; size <= 6; size++ {
-		for i := 0; i+size <= len(runes); i++ {
-			gram := runes[i : i+size]
-			if !validGram(gram) {
-				continue
-			}
-			counts[string(gram)]++
+func hasWordBoundaries(s string, start, end int) bool {
+	if start > 0 {
+		prev, _ := utf8.DecodeLastRuneInString(s[:start])
+		if isWordRune(prev) {
+			return false
 		}
 	}
-
-	stopGrams := stopwordBigrams(stopwords)
-	type cand struct {
-		text  string
-		count int
+	if end < len(s) {
+		next, _ := utf8.DecodeRuneInString(s[end:])
+		if isWordRune(next) {
+			return false
+		}
 	}
-	var cands []cand
-	for g, c := range counts {
-		if c < threshold || hitStopword(g, stopGrams) {
+	return true
+}
+
+func countPattern(lowerNFC string, def patternDef) int {
+	if def.countFn != nil {
+		return def.countFn(lowerNFC)
+	}
+	return countPatternMatches(lowerNFC, def.re)
+}
+
+func countPatternMatches(lowerNFC string, re *regexp.Regexp) int {
+	count := 0
+	offset := 0
+	for offset < len(lowerNFC) {
+		loc := re.FindStringIndex(lowerNFC[offset:])
+		if loc == nil {
+			break
+		}
+		start := offset + loc[0]
+		end := offset + loc[1]
+		if hasWordBoundaries(lowerNFC, start, end) {
+			count++
+			offset = end
 			continue
 		}
-		cands = append(cands, cand{g, c})
+		_, size := utf8.DecodeRuneInString(lowerNFC[start:])
+		offset = start + size
+	}
+	return count
+}
+
+func isClauseBreak(r rune) bool {
+	return r == '.' || r == '!' || r == '?' || r == '\n' || r == '…'
+}
+
+// sliceWithinClause returns the substring starting at from up to maxRunes runes,
+// stopping immediately at any clause-breaking punctuation.
+func sliceWithinClause(s string, from, maxRunes int) string {
+	idx := from
+	runes := 0
+	for idx < len(s) && runes < maxRunes {
+		r, size := utf8.DecodeRuneInString(s[idx:])
+		if isClauseBreak(r) {
+			break
+		}
+		idx += size
+		runes++
+	}
+	return s[from:idx]
+}
+
+// countNotXButY scans Vietnamese "không phải ... mà" and English "not ... but"
+// while continuing to search within the same clause when a candidate terminator
+// fails word-boundary checks (e.g. "mà" inside "màu", or "but" inside "butter").
+func countNotXButY(lowerNFC string) int {
+	const (
+		viStart    = "không phải"
+		viTerm     = "mà"
+		viMaxRunes = 40
+		enStart    = "not"
+		enTerm     = "but"
+		enMaxRunes = 30
+	)
+	count := 0
+	pos := 0
+	for pos < len(lowerNFC) {
+		viIdx := strings.Index(lowerNFC[pos:], viStart)
+		enIdx := strings.Index(lowerNFC[pos:], enStart)
+		if viIdx < 0 && enIdx < 0 {
+			break
+		}
+		useVI := false
+		start := 0
+		if viIdx >= 0 && (enIdx < 0 || viIdx <= enIdx) {
+			useVI = true
+			start = pos + viIdx
+		} else {
+			start = pos + enIdx
+		}
+
+		if useVI {
+			starterEnd := start + len(viStart)
+			if !hasWordBoundaries(lowerNFC, start, starterEnd) {
+				_, size := utf8.DecodeRuneInString(lowerNFC[start:])
+				pos = start + size
+				continue
+			}
+			window := sliceWithinClause(lowerNFC, starterEnd, viMaxRunes)
+			search := 0
+			matchedEnd := -1
+			for search < len(window) {
+				rel := strings.Index(window[search:], viTerm)
+				if rel < 0 {
+					break
+				}
+				candStart := starterEnd + search + rel
+				candEnd := candStart + len(viTerm)
+				if candStart > starterEnd && hasWordBoundaries(lowerNFC, candStart, candEnd) {
+					matchedEnd = candEnd
+					break
+				}
+				_, size := utf8.DecodeRuneInString(window[search+rel:])
+				search += rel + size
+			}
+			if matchedEnd >= 0 {
+				count++
+				pos = matchedEnd
+			} else {
+				pos = starterEnd
+			}
+			continue
+		}
+
+		// English "not\s+...?\s+but"
+		starterEnd := start + len(enStart)
+		if !hasWordBoundaries(lowerNFC, start, starterEnd) || starterEnd >= len(lowerNFC) {
+			_, size := utf8.DecodeRuneInString(lowerNFC[start:])
+			pos = start + size
+			continue
+		}
+		nextAfterNot, _ := utf8.DecodeRuneInString(lowerNFC[starterEnd:])
+		if !unicode.IsSpace(nextAfterNot) || nextAfterNot == '\n' {
+			pos = starterEnd
+			continue
+		}
+		// Skip whitespace immediately after "not" and require at least 1 non-break rune before whitespace+"but".
+		afterWS := starterEnd
+		for afterWS < len(lowerNFC) {
+			r, size := utf8.DecodeRuneInString(lowerNFC[afterWS:])
+			if !unicode.IsSpace(r) || r == '\n' {
+				break
+			}
+			afterWS += size
+		}
+		window := sliceWithinClause(lowerNFC, afterWS, enMaxRunes)
+		search := 0
+		matchedEnd := -1
+		for search < len(window) {
+			rel := strings.Index(window[search:], enTerm)
+			if rel < 0 {
+				break
+			}
+			candStart := afterWS + search + rel
+			candEnd := candStart + len(enTerm)
+			if candStart > afterWS {
+				prev, _ := utf8.DecodeLastRuneInString(lowerNFC[:candStart])
+				if unicode.IsSpace(prev) && hasWordBoundaries(lowerNFC, candStart, candEnd) {
+					matchedEnd = candEnd
+					break
+				}
+			}
+			_, size := utf8.DecodeRuneInString(window[search+rel:])
+			search += rel + size
+		}
+		if matchedEnd >= 0 {
+			count++
+			pos = matchedEnd
+		} else {
+			pos = starterEnd
+		}
+	}
+	return count
+}
+
+func hasOpeningTime(text string) bool {
+	fp := normalizeForMatch(firstParagraph(text))
+	if fp == "" {
+		return false
+	}
+	for _, loc := range openingTimeRe.FindAllStringIndex(fp, -1) {
+		if hasWordBoundaries(fp, loc[0], loc[1]) {
+			return true
+		}
+	}
+	return false
+}
+
+func stripHeadingLines(text string) string {
+	var b strings.Builder
+	for line := range strings.SplitSeq(text, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			b.WriteByte('\n')
+			continue
+		}
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func splitWordSegments(text string) [][]string {
+	var segments [][]string
+	var cur []string
+	var tok strings.Builder
+
+	flushTok := func() {
+		if tok.Len() > 0 {
+			cur = append(cur, tok.String())
+			tok.Reset()
+		}
+	}
+	flushSeg := func() {
+		flushTok()
+		if len(cur) > 0 {
+			segments = append(segments, cur)
+			cur = nil
+		}
+	}
+
+	for _, r := range text {
+		if isWordRune(r) {
+			tok.WriteRune(r)
+			continue
+		}
+		if r == ' ' || r == '\t' {
+			flushTok()
+			continue
+		}
+		flushSeg()
+	}
+	flushSeg()
+	return segments
+}
+
+func startsWithUpper(word string) bool {
+	r, _ := utf8.DecodeRuneInString(word)
+	return unicode.IsUpper(r)
+}
+
+func hasDigit(word string) bool {
+	for _, r := range word {
+		if unicode.IsDigit(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func buildStopwordSets(stopwords []string) (phrases []string, properTokens map[string]struct{}) {
+	properTokens = make(map[string]struct{})
+	seenPhrase := make(map[string]struct{})
+	for _, raw := range stopwords {
+		cleaned := strings.TrimSpace(norm.NFC.String(raw))
+		if cleaned == "" {
+			continue
+		}
+		parts := strings.Fields(cleaned)
+		if len(parts) == 0 {
+			continue
+		}
+		lowerParts := make([]string, len(parts))
+		for i, p := range parts {
+			lp := strings.ToLower(p)
+			lowerParts[i] = lp
+			// Only collect single-word stopwords or capitalized tokens (excluding honorifics)
+			// so lowercase descriptors like "người giữ bản đồ" do not suppress "tờ bản đồ".
+			if len(parts) == 1 || startsWithUpper(p) {
+				if _, isHon := honorificTokens[lp]; !isHon && len([]rune(lp)) >= 2 {
+					properTokens[lp] = struct{}{}
+				}
+			}
+		}
+		if len(parts) >= 2 {
+			phrase := strings.Join(lowerParts, " ")
+			if _, ok := seenPhrase[phrase]; !ok {
+				seenPhrase[phrase] = struct{}{}
+				phrases = append(phrases, phrase)
+			}
+		}
+	}
+	return phrases, properTokens
+}
+
+func hitsStopword(phrase string, lowerTokens []string, stopPhrases []string, stopTokens map[string]struct{}) bool {
+	for _, tok := range lowerTokens {
+		if _, ok := stopTokens[tok]; ok {
+			return true
+		}
+	}
+	for _, sp := range stopPhrases {
+		if idx := strings.Index(phrase, sp); idx >= 0 && hasWordBoundaries(phrase, idx, idx+len(sp)) {
+			return true
+		}
+	}
+	return false
+}
+
+// minePhrases extracts recurring 3–5 word phrases in the recent window.
+func minePhrases(chapters []string, stopwords []string) []PhraseStat {
+	n := len(chapters)
+	if n == 0 {
+		return nil
+	}
+	minCount := max(8, n/2)
+	minChaptersHit := max(3, n/4)
+
+	bodies := make([]string, n)
+	capCount := make(map[string]int)
+	lowCount := make(map[string]int)
+	for i, ch := range chapters {
+		body := stripHeadingLines(norm.NFC.String(ch))
+		bodies[i] = body
+		for _, seg := range splitWordSegments(body) {
+			// Skip index 0 of each segment so sentence-initial capitalization does not skew counts.
+			for j := 1; j < len(seg); j++ {
+				w := seg[j]
+				lw := strings.ToLower(w)
+				if startsWithUpper(w) {
+					capCount[lw]++
+				} else {
+					lowCount[lw]++
+				}
+			}
+		}
+	}
+
+	stopPhrases, stopTokens := buildStopwordSets(stopwords)
+	counts := make(map[string]int)
+	chapSets := make(map[string]map[int]struct{})
+
+	for ci, body := range bodies {
+		for _, seg := range splitWordSegments(body) {
+			for size := 3; size <= 5; size++ {
+				for j := 0; j+size <= len(seg); j++ {
+					gram := seg[j : j+size]
+					// Skip n-grams containing any capitalized word after position 0.
+					hasMidUpper := false
+					for _, w := range gram[1:] {
+						if startsWithUpper(w) {
+							hasMidUpper = true
+							break
+						}
+					}
+					if hasMidUpper {
+						continue
+					}
+					lower := make([]string, size)
+					skip := false
+					for k, w := range gram {
+						lw := strings.ToLower(w)
+						if hasDigit(lw) {
+							skip = true
+							break
+						}
+						if _, isNum := numberWords[lw]; isNum {
+							skip = true
+							break
+						}
+						lower[k] = lw
+					}
+					if skip {
+						continue
+					}
+					if _, isEdge := edgeStopwords[lower[0]]; isEdge {
+						continue
+					}
+					if _, isEdge := edgeStopwords[lower[size-1]]; isEdge {
+						continue
+					}
+					if startsWithUpper(gram[0]) && capCount[lower[0]] > lowCount[lower[0]] {
+						continue
+					}
+					phrase := strings.Join(lower, " ")
+					if hitsStopword(phrase, lower, stopPhrases, stopTokens) {
+						continue
+					}
+					counts[phrase]++
+					cs := chapSets[phrase]
+					if cs == nil {
+						cs = make(map[int]struct{})
+						chapSets[phrase] = cs
+					}
+					cs[ci] = struct{}{}
+				}
+			}
+		}
+	}
+
+	type cand struct {
+		text     string
+		count    int
+		chapters int
+	}
+	var cands []cand
+	for text, count := range counts {
+		chHit := len(chapSets[text])
+		if count < minCount || chHit < minChaptersHit {
+			continue
+		}
+		cands = append(cands, cand{text: text, count: count, chapters: chHit})
 	}
 	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].chapters != cands[j].chapters {
+			return cands[i].chapters > cands[j].chapters
+		}
 		if cands[i].count != cands[j].count {
 			return cands[i].count > cands[j].count
 		}
-		// 同频取更长的（信息量更大），再按字典序稳定排序
 		if len(cands[i].text) != len(cands[j].text) {
 			return len(cands[i].text) > len(cands[j].text)
 		}
@@ -174,7 +609,7 @@ func minePhrases(chapters []string, stopwords []string) []PhraseStat {
 
 	var out []PhraseStat
 	for _, c := range cands {
-		if len(out) >= 8 {
+		if len(out) >= 12 {
 			break
 		}
 		dup := false
@@ -185,54 +620,13 @@ func minePhrases(chapters []string, stopwords []string) []PhraseStat {
 			}
 		}
 		if !dup {
-			out = append(out, PhraseStat{Text: c.text, Count: c.count})
+			out = append(out, PhraseStat{Text: c.text, Count: c.count, Chapters: c.chapters})
 		}
 	}
 	return out
 }
 
-// gramEdgeStop 首尾为这些虚词/代词的 n-gram 不是文风短语，跳过。
-const gramEdgeStop = "的了着是在和与就也都还又把被他她它我你这那"
-
-func validGram(gram []rune) bool {
-	for _, r := range gram {
-		if r < 0x4E00 || r > 0x9FFF { // 仅纯汉字片段
-			return false
-		}
-	}
-	if strings.ContainsRune(gramEdgeStop, gram[0]) || strings.ContainsRune(gramEdgeStop, gram[len(gram)-1]) {
-		return false
-	}
-	return true
-}
-
-// stopwordBigrams 把专有名词拆成 2 字片段：人名常以部分形式入文
-// （"九渊负手"含"九渊"），按整名匹配会漏网。宁可过滤偏严——短语事实少一条
-// 无碍，人名混进口头禅清单才是噪声。
-func stopwordBigrams(stopwords []string) []string {
-	var grams []string
-	for _, w := range stopwords {
-		runes := []rune(strings.TrimSpace(w))
-		if len(runes) < 2 {
-			continue
-		}
-		for i := 0; i+2 <= len(runes); i++ {
-			grams = append(grams, string(runes[i:i+2]))
-		}
-	}
-	return grams
-}
-
-func hitStopword(gram string, stopGrams []string) bool {
-	for _, g := range stopGrams {
-		if strings.Contains(gram, g) {
-			return true
-		}
-	}
-	return false
-}
-
-// repeatedSentences 找跨 ≥3 章逐字重复的 ≥12 字句子，按次数取 top 5。
+// repeatedSentences finds normalized sentences (>= 6 words) appearing in >= 3 chapters.
 func repeatedSentences(chapters []string) []SentenceStat {
 	type rec struct {
 		count    int
@@ -250,13 +644,16 @@ func repeatedSentences(chapters []string) []SentenceStat {
 			r.chapters[ci] = struct{}{}
 		}
 	}
-
 	var out []SentenceStat
 	for sent, r := range seen {
 		if len(r.chapters) < 3 {
 			continue
 		}
-		out = append(out, SentenceStat{Text: utils.TruncateRunes(sent, 40), Chapters: len(r.chapters), Count: r.count})
+		out = append(out, SentenceStat{
+			Text:     utils.TruncateRunes(sent, 80),
+			Chapters: len(r.chapters),
+			Count:    r.count,
+		})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Count != out[j].Count {
@@ -270,9 +667,15 @@ func repeatedSentences(chapters []string) []SentenceStat {
 	return out
 }
 
-// trimWrappedQuotes 剥掉包裹引号：同一句台词带/不带前引号不应算成两条。
-func trimWrappedQuotes(sentence string) string {
-	return strings.Trim(strings.TrimSpace(sentence), `"“”‘’「」『』`)
+func normalizeSentence(sentence string) string {
+	// Whitelisted CJK quote marks retained for legacy Chinese chapters.
+	s := strings.Trim(strings.TrimSpace(sentence), `"“”‘’'—-「」『』`)
+	s = apostropheReplacer.Replace(strings.ToLower(s))
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func countWords(s string) int {
+	return len(strings.Fields(norm.NFC.String(s)))
 }
 
 func endingShape(chapters []string) EndingStat {
@@ -283,9 +686,9 @@ func endingShape(chapters []string) EndingStat {
 		if line == "" {
 			continue
 		}
-		n := len([]rune(line))
+		n := countWords(line)
 		lengths = append(lengths, n)
-		if n <= shortEndingRunes {
+		if n <= shortEndingWords {
 			short++
 		}
 	}
@@ -295,14 +698,14 @@ func endingShape(chapters []string) EndingStat {
 	sort.Ints(lengths)
 	return EndingStat{
 		ShortRatio:  round2(float64(short) / float64(len(lengths))),
-		MedianRunes: lengths[len(lengths)/2],
+		MedianWords: lengths[len(lengths)/2],
 	}
 }
 
 func openingTimeRate(chapters []string) float64 {
 	hit := 0
 	for _, text := range chapters {
-		if openingTimeRe.MatchString(firstParagraph(text)) {
+		if hasOpeningTime(text) {
 			hit++
 		}
 	}
@@ -315,7 +718,7 @@ func titleFormats(titles []string) *TitleStat {
 	}
 	t := &TitleStat{}
 	for _, title := range titles {
-		title = strings.TrimSpace(title)
+		title = strings.TrimSpace(norm.NFC.String(title))
 		if title == "" {
 			continue
 		}
@@ -325,7 +728,6 @@ func titleFormats(titles []string) *TitleStat {
 			t.WithoutPrefix++
 		}
 	}
-	// 只有混用才值得上报；统一格式不是事实意义上的问题
 	if t.WithPrefix == 0 || t.WithoutPrefix == 0 {
 		return nil
 	}
@@ -342,7 +744,6 @@ func lastNonEmptyLine(text string) string {
 	return ""
 }
 
-// firstParagraph 取第一个非空且非 Markdown 标题的行（章文件首行常是 # 标题）。
 func firstParagraph(text string) string {
 	for line := range strings.SplitSeq(text, "\n") {
 		line = strings.TrimSpace(line)

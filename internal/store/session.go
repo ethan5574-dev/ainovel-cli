@@ -173,14 +173,19 @@ func (s *SessionStore) maxAgentSequence(agentName string) (int, error) {
 	return maxSeq, nil
 }
 
-var chapterRe = regexp.MustCompile(`第\s*(\d+)\s*章`)
+// han-whitelist: extract chapter number from legacy Chinese task strings
+var chapterRe = regexp.MustCompile(`(?i)(?:chapter|chương)\s*(\d+)|第\s*(\d+)\s*章`)
 
 func extractChapter(task string) string {
 	m := chapterRe.FindStringSubmatch(task)
-	if len(m) < 2 {
+	if len(m) < 3 {
 		return ""
 	}
-	n, _ := strconv.Atoi(m[1])
+	digits := m[1]
+	if digits == "" {
+		digits = m[2]
+	}
+	n, _ := strconv.Atoi(digits)
 	if n <= 0 {
 		return ""
 	}
@@ -232,21 +237,21 @@ func compactText(role agentcore.Role, toolName, text string) string {
 		return fmt.Sprintf("[session_compact: novel_context %dB | %s]", len(text), summary)
 	case "read_chapter":
 		chars := utf8.RuneCountInString(text)
-		return fmt.Sprintf("[session_compact: read_chapter %d字 | 见 chapters/]", chars)
+		return fmt.Sprintf("[session_compact: read_chapter %d chars | see chapters/]", chars)
 	default:
 		if len(text) > 8192 {
 			chars := utf8.RuneCountInString(text)
-			return fmt.Sprintf("[session_compact: %s %d字]", toolName, chars)
+			return fmt.Sprintf("[session_compact: %s %d chars]", toolName, chars)
 		}
 		return text
 	}
 }
 
-// compactToolCall 压缩 tool call 的 args 中大内容字段。
+// compactToolCall compacts large content fields inside tool call arguments.
 func compactToolCall(tc *agentcore.ToolCall) *agentcore.ToolCall {
 	switch tc.Name {
 	case "draft_chapter":
-		return compactArgsContent(tc, "第N章正文", "drafts/")
+		return compactArgsContent(tc, "chapter N prose", "drafts/")
 	case "save_foundation":
 		return compactFoundationArgs(tc)
 	default:
@@ -265,17 +270,16 @@ func compactArgsContent(tc *agentcore.ToolCall, label, ref string) *agentcore.To
 	}
 	var content string
 	if err := json.Unmarshal(contentRaw, &content); err != nil {
-		// content 不是字符串（可能是 JSON 对象），用字节数
-		placeholder := fmt.Sprintf("[session_compact: %s %dB | 见 %s]", label, len(contentRaw), ref)
+		placeholder := fmt.Sprintf("[session_compact: %s %dB | see %s]", label, len(contentRaw), ref)
 		args["content"], _ = json.Marshal(placeholder)
 	} else {
 		chars := utf8.RuneCountInString(content)
 		ch := extractJSONFieldInt(tc.Args, "chapter")
 		if ch > 0 {
-			label = fmt.Sprintf("第%d章正文", ch)
+			label = fmt.Sprintf("chapter %d prose", ch)
 			ref = fmt.Sprintf("drafts/%02d.draft.md", ch)
 		}
-		placeholder := fmt.Sprintf("[session_compact: %s %d字 | 见 %s]", label, chars, ref)
+		placeholder := fmt.Sprintf("[session_compact: %s %d chars | see %s]", label, chars, ref)
 		args["content"], _ = json.Marshal(placeholder)
 	}
 	clone := *tc
@@ -297,7 +301,7 @@ func compactFoundationArgs(tc *agentcore.ToolCall) *agentcore.ToolCall {
 	if json.Unmarshal(args["type"], &t) == nil && t != "" {
 		typeName = t
 	}
-	placeholder := fmt.Sprintf("[session_compact: %s %dB | 见 store]", typeName, len(contentRaw))
+	placeholder := fmt.Sprintf("[session_compact: %s %dB | see store]", typeName, len(contentRaw))
 	args["content"], _ = json.Marshal(placeholder)
 	clone := *tc
 	clone.Args, _ = json.Marshal(args)

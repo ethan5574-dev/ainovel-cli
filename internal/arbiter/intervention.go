@@ -58,11 +58,11 @@ func (f InterventionFacts) QueueHead() int {
 func CollectInterventionFacts(st *storepkg.Store) (InterventionFacts, error) {
 	var f InterventionFacts
 	if st == nil {
-		return f, fmt.Errorf("store 不能为空")
+		return f, fmt.Errorf("store cannot be nil")
 	}
 	missing, err := st.FoundationMissing()
 	if err != nil {
-		return f, fmt.Errorf("读取基础设定状态: %w", err)
+		return f, fmt.Errorf("read foundation status: %w", err)
 	}
 	f.FoundationMissing = missing
 	book, err := st.Book.Load()
@@ -74,7 +74,7 @@ func CollectInterventionFacts(st *storepkg.Store) (InterventionFacts, error) {
 	}
 	p, err := st.Progress.Load()
 	if err != nil {
-		return f, fmt.Errorf("读取进度: %w", err)
+		return f, fmt.Errorf("read progress: %w", err)
 	}
 	if p != nil {
 		f.Phase = string(p.Phase)
@@ -96,7 +96,7 @@ func CollectInterventionFacts(st *storepkg.Store) (InterventionFacts, error) {
 	}
 	meta, err := st.RunMeta.Load()
 	if err != nil {
-		return f, fmt.Errorf("读取运行元信息: %w", err)
+		return f, fmt.Errorf("read run metadata: %w", err)
 	}
 	if meta != nil {
 		f.PlanningTier = string(meta.PlanningTier)
@@ -113,7 +113,7 @@ func CollectInterventionFacts(st *storepkg.Store) (InterventionFacts, error) {
 	}
 	recent, err := st.Decisions.Recent(5)
 	if err != nil {
-		return f, fmt.Errorf("读取近期裁定: %w", err)
+		return f, fmt.Errorf("read recent decisions: %w", err)
 	}
 	for _, r := range recent {
 		if r.Kind != "intervention" {
@@ -153,32 +153,32 @@ type InterventionDecision struct {
 
 var interventionContract = llmcontract.Contract{
 	Name:        "arbiter_intervention",
-	Description: "用户干预裁定：回答、规则、暂停、重开与派单",
+	Description: "User intervention arbitration: answer, rules, hold, reopen, and dispatch",
 	Schema: schema.Object(
-		schema.Property("answer", llmcontract.Nullable(schema.String("回显给用户的文字；无则为 null"))).Required(),
-		schema.Property("rules", llmcontract.Nullable(schema.String("要落盘的长效写作规则原文；无则为 null"))).Required(),
+		schema.Property("answer", llmcontract.Nullable(schema.String("Text echoed back to the user; null if none"))).Required(),
+		schema.Property("rules", llmcontract.Nullable(schema.String("Verbatim long-lived writing rule to persist; null if none"))).Required(),
 		schema.Property("hold", llmcontract.Nullable(schema.Object(
-			schema.Property("cancel", schema.Bool("是否取消既有一次性暂停")).Required(),
+			schema.Property("cancel", schema.Bool("Whether to cancel an existing one-time pause")).Required(),
 			schema.Property("after", llmcontract.Nullable(schema.Enum("Pause trigger; null when canceled", string(domain.AdvanceHoldAtBoundary), string(domain.AdvanceHoldAfterRewritesDrained), string(domain.AdvanceHoldAtChapter)))).Required(),
 			schema.Property("target_chapter", llmcontract.Nullable(schema.Int("Target chapter for after=chapter; null otherwise"))).Required(),
-			schema.Property("reason", llmcontract.Nullable(schema.String("用户诉求摘要；取消时可为 null"))).Required(),
+			schema.Property("reason", llmcontract.Nullable(schema.String("Summary of the user request; may be null when canceling"))).Required(),
 		))).Required(),
 		schema.Property("reopen", llmcontract.Nullable(schema.Object(
-			schema.Property("chapters", schema.Array("需要重开的章节号", schema.Int("章节号"))).Required(),
-			schema.Property("reason", llmcontract.Nullable(schema.String("重开理由"))).Required(),
+			schema.Property("chapters", schema.Array("Chapter numbers to reopen", schema.Int("Chapter number"))).Required(),
+			schema.Property("reason", llmcontract.Nullable(schema.String("Reason for reopening"))).Required(),
 		))).Required(),
-		schema.Property("dispatch", dispatchSchema("派单目标；无需派单时为 null")).Required(),
-		schema.Property("reason", schema.String("一句话裁定理由")).Required(),
+		schema.Property("dispatch", dispatchSchema("Dispatch target; null if no dispatch is needed")).Required(),
+		schema.Property("reason", schema.String("One-sentence arbitration rationale")).Required(),
 	),
 }
 
-// ValidateAgainst 按事实做机械校验(场景内合法性;类型已排除跨场景动作)。
+// ValidateAgainst mechanically validates decision legality against the collected facts.
 func (d *InterventionDecision) ValidateAgainst(f InterventionFacts) error {
 	if strings.TrimSpace(d.Reason) == "" {
-		return fmt.Errorf("reason 不能为空")
+		return fmt.Errorf("reason cannot be empty")
 	}
 	if d.Answer == "" && d.Rules == "" && d.Hold == nil && d.Reopen == nil && d.Dispatch == nil {
-		return fmt.Errorf("空决策：至少要有一个动作或 answer")
+		return fmt.Errorf("empty decision: at least one action or answer is required")
 	}
 	if err := d.Dispatch.validate(); err != nil {
 		return err
@@ -189,23 +189,23 @@ func (d *InterventionDecision) ValidateAgainst(f InterventionFacts) error {
 	complete := f.Phase == string(domain.PhaseComplete)
 	if d.Reopen != nil {
 		if !complete {
-			return fmt.Errorf("reopen 仅限完本期（当前 phase=%s）", f.Phase)
+			return fmt.Errorf("reopen is only allowed when complete (current phase=%s)", f.Phase)
 		}
 		if len(d.Reopen.Chapters) == 0 {
-			return fmt.Errorf("reopen.chapters 不能为空")
+			return fmt.Errorf("reopen.chapters cannot be empty")
 		}
 		for _, ch := range d.Reopen.Chapters {
 			if ch < 1 || ch > f.CompletedChapters {
-				return fmt.Errorf("reopen 章节 %d 越界（已完成 %d 章）", ch, f.CompletedChapters)
+				return fmt.Errorf("reopen chapter %d is out of range (completed %d chapters)", ch, f.CompletedChapters)
 			}
 		}
 	}
 	if complete && d.Dispatch != nil {
-		return fmt.Errorf("完本期禁止直接派单；返工用 reopen（入队后由 Router 自动派发）")
+		return fmt.Errorf("direct dispatch is forbidden when complete; use reopen for rework (Router dispatches queued chapters automatically)")
 	}
 	if d.Hold != nil && !d.Hold.Cancel {
 		if f.Phase != string(domain.PhaseWriting) {
-			return fmt.Errorf("一次性暂停仅限写作期（当前 phase=%s）", f.Phase)
+			return fmt.Errorf("one-time pause is only allowed during writing (current phase=%s)", f.Phase)
 		}
 		hold := domain.AdvanceHold{After: d.Hold.After, TargetChapter: d.Hold.TargetChapter, Reason: d.Hold.Reason}
 		if err := hold.Validate(); err != nil {
@@ -229,15 +229,15 @@ func validateDispatchAgainst(dispatch *DispatchOp, phase string) error {
 		return nil
 	}
 	if phase == "" {
-		return fmt.Errorf("缺少 phase，禁止执行派单")
+		return fmt.Errorf("missing phase; dispatch is forbidden")
 	}
 	if phase == string(domain.PhaseComplete) {
-		return fmt.Errorf("完本期禁止直接派单")
+		return fmt.Errorf("direct dispatch is forbidden when complete")
 	}
 	switch dispatch.Agent {
 	case "writer", "editor":
 		if phase != string(domain.PhaseWriting) {
-			return fmt.Errorf("%s 仅能在 writing 阶段派发（当前 phase=%s）", dispatch.Agent, phase)
+			return fmt.Errorf("%s can only be dispatched during writing (current phase=%s)", dispatch.Agent, phase)
 		}
 	}
 	return nil

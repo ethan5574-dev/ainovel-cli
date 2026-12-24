@@ -97,7 +97,7 @@ func (t *SaveFoundationTool) Execute(_ context.Context, args json.RawMessage) (j
 	// 续卷失当只能翻会话日志排障。事实快照取判定时刻（变更落盘前）的进度。
 	volumeEnd := a.Type == "append_volume" || a.Type == "complete_book"
 	if volumeEnd && strings.TrimSpace(a.Reason) == "" {
-		return nil, fmt.Errorf("%s 必须带 reason 参数：对照完结判定清单，一句话说明本次为何续卷、宣告收官或完结: %w", a.Type, errs.ErrToolArgs)
+		return nil, fmt.Errorf("%s requires reason: state in one sentence against the completion checklist why you are appending a volume, declaring a finale, or completing the book: %w", a.Type, errs.ErrToolArgs)
 	}
 	var volumeEndFacts json.RawMessage
 	if volumeEnd {
@@ -217,7 +217,7 @@ func (t *SaveFoundationTool) Execute(_ context.Context, args json.RawMessage) (j
 			return nil, fmt.Errorf("load progress: %w: %w", errs.ErrStoreRead, err)
 		}
 		if p != nil && p.Phase == domain.PhaseComplete {
-			return nil, fmt.Errorf("全书已完结（phase=complete），不允许追加新卷: %w", errs.ErrToolPrecondition)
+			return nil, fmt.Errorf("book is complete (phase=complete); appending a new volume is not allowed: %w", errs.ErrToolPrecondition)
 		}
 		var vol domain.VolumeOutline
 		if err := decode("append_volume", &vol); err != nil {
@@ -262,30 +262,29 @@ func (t *SaveFoundationTool) Execute(_ context.Context, args json.RawMessage) (j
 			return nil, fmt.Errorf("progress is not initialized: %w", errs.ErrToolPrecondition)
 		}
 		if progress.Phase != domain.PhaseWriting {
-			return nil, fmt.Errorf("complete_book 仅在 writing 阶段可调用（当前 phase=%s）: %w", progress.Phase, errs.ErrToolPrecondition)
+			return nil, fmt.Errorf("complete_book is only allowed in the writing phase (current phase=%s): %w", progress.Phase, errs.ErrToolPrecondition)
 		}
 		if len(progress.PendingRewrites) > 0 {
-			return nil, fmt.Errorf("还有 %d 章在返工队列中，处理完再调 complete_book: %w", len(progress.PendingRewrites), errs.ErrToolPrecondition)
+			return nil, fmt.Errorf("%d chapter(s) remain in the rework queue; finish them before calling complete_book: %w", len(progress.PendingRewrites), errs.ErrToolPrecondition)
 		}
 		check, err := t.store.World.LoadPendingReviewRecheck()
 		if err != nil {
 			return nil, fmt.Errorf("load review recheck: %w: %w", errs.ErrStoreRead, err)
 		}
 		if check != nil {
-			return nil, fmt.Errorf("第 %d 章评审的返工尚待复核，不可完本: %w", check.Chapter, errs.ErrToolPrecondition)
+			return nil, fmt.Errorf("chapter %d review rework is still awaiting recheck; cannot complete book: %w", check.Chapter, errs.ErrToolPrecondition)
 		}
 		state, err := flow.LoadState(t.store)
 		if err != nil {
 			return nil, fmt.Errorf("load completion state: %w: %w", errs.ErrStoreRead, err)
 		}
 		if state.AggregateRefresh != nil {
-			return nil, fmt.Errorf("还有聚合工件待生成（%s），不可完本: %w", state.AggregateRefresh.Kind, errs.ErrToolPrecondition)
+			return nil, fmt.Errorf("aggregate artifact (%s) is still pending; cannot complete book: %w", state.AggregateRefresh.Kind, errs.ErrToolPrecondition)
 		}
-		// 可枚举的完本前置校验必须在代码层(三分法),不能只依赖提示词里的
-		// "完结判定清单"——真实事故:规划刚落盘 phase 翻到 writing,弱模型顺手
-		// 误调 complete_book,0/68 章被直接标记完本。
+		// Enumerable completion preconditions must be enforced in code, not left only to the prompt
+		// checklist (a weak model can otherwise call complete_book immediately at 0 written chapters).
 		if len(progress.CompletedChapters) == 0 {
-			return nil, fmt.Errorf("一章未写不可完本;规划完成后写作由系统自动推进,无需调用 complete_book: %w", errs.ErrToolPrecondition)
+			return nil, fmt.Errorf("cannot complete book with zero chapters written; after planning completes, writing advances automatically without calling complete_book: %w", errs.ErrToolPrecondition)
 		}
 		next := progress.NextChapter()
 		if progress.Layered {
@@ -297,7 +296,7 @@ func (t *SaveFoundationTool) Execute(_ context.Context, args json.RawMessage) (j
 				return nil, fmt.Errorf("detailed outline has unwritten chapters (next %d / detailed %d); cannot complete. For early closure, append_volume with top-level \"final\": true: %w", next, len(outline), errs.ErrToolPrecondition)
 			}
 		} else if progress.TotalChapters > 0 && next <= progress.TotalChapters {
-			return nil, fmt.Errorf("大纲内还有未写章节（下一章 %d/共 %d），不可完本；想提前收束请改用 append_volume 且卷 JSON 顶层带 \"final\": true 宣告收官卷: %w", next, progress.TotalChapters, errs.ErrToolPrecondition)
+			return nil, fmt.Errorf("outline still has unwritten chapters (next %d / total %d); cannot complete. For early closure, use append_volume with top-level \"final\": true to declare a finale volume: %w", next, progress.TotalChapters, errs.ErrToolPrecondition)
 		}
 		// 活跃长线未收束不可完本——OpenThreads 的字段契约即"需收束才能结局"。这不是
 		// 语义复判：真认为已全部收束，先 update_compass 清空 open_threads 再完本，把
@@ -308,7 +307,7 @@ func (t *SaveFoundationTool) Execute(_ context.Context, args json.RawMessage) (j
 			return nil, fmt.Errorf("load compass: %w: %w", errs.ErrStoreRead, err)
 		}
 		if compass != nil && len(compass.OpenThreads) > 0 {
-			return nil, fmt.Errorf("compass 还有 %d 条活跃长线未收束（如：%s），不可完本。确认已全部收束请先 update_compass 清空 open_threads 再调 complete_book；仍需展开请 append_volume（可带 \"final\": true 宣告收官卷）: %w",
+			return nil, fmt.Errorf("compass still has %d active open thread(s) (e.g. %s); cannot complete. If all threads are resolved, call update_compass to clear open_threads before complete_book; if more story is needed, call append_volume (optionally with \"final\": true): %w",
 				len(compass.OpenThreads), compass.OpenThreads[0], errs.ErrToolPrecondition)
 		}
 		if err := t.store.Progress.MarkComplete(); err != nil {
@@ -392,7 +391,7 @@ func decodeFoundationJSON(typeName, content string, out any) error {
 	if err == nil {
 		return nil
 	}
-	hint := `常见原因：字符串值中的双引号未转义为 \", 换行未转义为 \n, 或对象字段间漏了逗号。请整段重新生成一次。`
+	hint := `Common causes: unescaped double quotes \" in string values, unescaped newlines \n, or missing commas between object fields. Please regenerate the entire value.`
 	if se, ok := err.(*json.SyntaxError); ok {
 		line, col := offsetToLineCol(content, int(se.Offset))
 		return fmt.Errorf("parse %s JSON (line %d col %d): %w — %s", typeName, line, col, err, hint)
@@ -448,7 +447,7 @@ func (t *SaveFoundationTool) recordVolumeEndDecision(action, reason string, fact
 	}
 	raw, err := json.Marshal(decision)
 	if err != nil {
-		slog.Error("卷末裁定序列化失败", "module", "tools", "action", action, "err", err)
+		slog.Error("failed to marshal volume-end decision", "module", "tools", "action", action, "err", err)
 		return
 	}
 	if _, err := t.store.Decisions.Append(store.DecisionRecord{
@@ -458,7 +457,7 @@ func (t *SaveFoundationTool) recordVolumeEndDecision(action, reason string, fact
 		Decision: raw,
 		Reason:   reason,
 	}); err != nil {
-		slog.Error("卷末裁定审计落盘失败", "module", "tools", "action", action, "err", err)
+		slog.Error("failed to persist volume-end decision audit", "module", "tools", "action", action, "err", err)
 	}
 }
 

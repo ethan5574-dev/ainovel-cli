@@ -22,22 +22,22 @@ func NewSaveReviewCheckTool(st *store.Store) *SaveReviewCheckTool {
 }
 
 func (t *SaveReviewCheckTool) Name() string                         { return "save_review_check" }
-func (t *SaveReviewCheckTool) Label() string                        { return "保存返工复核" }
+func (t *SaveReviewCheckTool) Label() string                        { return "Save rework recheck" }
 func (t *SaveReviewCheckTool) ReadOnly(json.RawMessage) bool        { return false }
 func (t *SaveReviewCheckTool) ConcurrencySafe(json.RawMessage) bool { return false }
 func (t *SaveReviewCheckTool) StrictSchema() bool                   { return true }
 func (t *SaveReviewCheckTool) Description() string {
-	return "整批正文返工结束后保存一次定向复核。仅核对 working_memory.review_recheck 中的原问题；未解决项引用原 issue 序号并附当前正文证据，不会再自动入队。"
+	return "Save a single targeted recheck after a batch of prose rework finishes. Check only the original issues in working_memory.review_recheck; reference the original issue number with current prose evidence for any unresolved item. Does not automatically enqueue another rework round."
 }
 
 func (t *SaveReviewCheckTool) Schema() map[string]any {
 	return schema.Object(
-		schema.Property("chapter", schema.Int("原评审的章节号")).Required(),
-		schema.Property("scope", schema.Enum("原评审范围", "chapter", "arc", "global")).Required(),
-		schema.Property("summary", schema.String("针对原问题的复核结论，不重做全量评分")).Required(),
-		schema.Property("unresolved_issues", schema.Array("仍未解决的原问题；全部解决时传空数组", schema.Object(
-			schema.Property("issue", schema.Int("原评审 issues 中的序号，从 1 开始；以 review_recheck.issues[].number 为准")).Required(),
-			schema.Property("evidence", schema.String("当前正文中证明问题仍存在的具体证据")).Required(),
+		schema.Property("chapter", schema.Int("Chapter number of the original review")).Required(),
+		schema.Property("scope", schema.Enum("Scope of the original review", "chapter", "arc", "global")).Required(),
+		schema.Property("summary", schema.String("Recheck conclusion for the original issues without redoing full scoring")).Required(),
+		schema.Property("unresolved_issues", schema.Array("Original issues that remain unresolved; pass an empty array if all are resolved", schema.Object(
+			schema.Property("issue", schema.Int("1-based issue index from the original review; use review_recheck.issues[].number")).Required(),
+			schema.Property("evidence", schema.String("Concrete evidence from the current prose showing the issue still exists")).Required(),
 		))).Required(),
 	)
 }
@@ -71,12 +71,12 @@ func (t *SaveReviewCheckTool) Execute(_ context.Context, args json.RawMessage) (
 		return nil, fmt.Errorf("load original review: %w: %w", errs.ErrStoreRead, err)
 	}
 	if review == nil || review.Scope != a.Scope || review.Recheck == nil {
-		return nil, fmt.Errorf("原评审没有待复核正文返工: %w", errs.ErrToolPrecondition)
+		return nil, fmt.Errorf("original review has no prose rework pending recheck: %w", errs.ErrToolPrecondition)
 	}
 	seen := make(map[int]bool)
 	for _, issue := range a.UnresolvedIssues {
 		if !review.RecheckIssue(issue.Issue) || seen[issue.Issue] || strings.TrimSpace(issue.Evidence) == "" {
-			return nil, fmt.Errorf("unresolved issue %d 必须属于本次复核范围、不得重复且须附正文证据: %w", issue.Issue, errs.ErrToolArgs)
+			return nil, fmt.Errorf("unresolved issue %d must belong to this recheck scope, be unique, and include prose evidence: %w", issue.Issue, errs.ErrToolArgs)
 		}
 		seen[issue.Issue] = true
 	}
@@ -84,7 +84,7 @@ func (t *SaveReviewCheckTool) Execute(_ context.Context, args json.RawMessage) (
 		original := *review.Recheck.Result
 		original.Basis = nil
 		if !reflect.DeepEqual(original, a.ReviewRecheckResult) {
-			return nil, fmt.Errorf("复核已完成，不可覆盖或启动第二轮: %w", errs.ErrToolConflict)
+			return nil, fmt.Errorf("recheck is already complete; cannot overwrite or start a second round: %w", errs.ErrToolConflict)
 		}
 	} else {
 		state, err := flow.LoadState(t.store)
@@ -94,7 +94,7 @@ func (t *SaveReviewCheckTool) Execute(_ context.Context, args json.RawMessage) (
 		due := state.ReviewRecheck
 		if state.Progress == nil || state.Progress.Phase != domain.PhaseWriting || len(state.Progress.PendingRewrites) > 0 ||
 			due == nil || due.Chapter != a.Chapter || due.Scope != a.Scope {
-			return nil, fmt.Errorf("须先排空全部返工，再按路由指定目标复核: %w", errs.ErrToolPrecondition)
+			return nil, fmt.Errorf("must drain all pending rework before rechecking the routed target: %w", errs.ErrToolPrecondition)
 		}
 		a.Basis, err = t.store.ChapterRecords.LoadVersions(review.Recheck.Chapters)
 		if err != nil {

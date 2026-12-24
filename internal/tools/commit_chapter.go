@@ -59,10 +59,10 @@ type commitArgs struct {
 
 func (t *CommitChapterTool) Name() string { return "commit_chapter" }
 func (t *CommitChapterTool) Description() string {
-	return "提交章节终稿。加载草稿正文保存为终稿，更新时间线、伏笔、关系、角色状态和进度。" +
-		"返回结构化事实：next_chapter / review_required / arc_end / volume_end / needs_expansion / book_complete / flow 等"
+	return "Commit the final chapter text. Loads the draft prose, saves it as final, and updates timeline, foreshadowing, relationships, character states, and progress. " +
+		"Returns structured facts: next_chapter / review_required / arc_end / volume_end / needs_expansion / book_complete / flow, etc."
 }
-func (t *CommitChapterTool) Label() string { return "提交章节" }
+func (t *CommitChapterTool) Label() string { return "Commit chapter" }
 
 // 写工具（跨域可恢复 Saga：完整载荷→终稿/状态→进度→checkpoint），禁止并发。
 func (t *CommitChapterTool) ReadOnly(_ json.RawMessage) bool        { return false }
@@ -88,27 +88,27 @@ func (t *CommitChapterTool) Execute(_ context.Context, args json.RawMessage) (js
 		return nil, fmt.Errorf("load pending commit: %w: %w", errs.ErrStoreRead, err)
 	}
 	if existingPending != nil && existingPending.Chapter != requested.Chapter {
-		return nil, fmt.Errorf("存在未恢复的章节提交：第 %d 章（阶段 %s），请先恢复或重新提交该章: %w", existingPending.Chapter, existingPending.Stage, errs.ErrToolConflict)
+		return nil, fmt.Errorf("unrecovered chapter commit exists for chapter %d (stage %s); recover or resubmit that chapter first: %w", existingPending.Chapter, existingPending.Stage, errs.ErrToolConflict)
 	}
 	if existingPending != nil {
 		switch existingPending.Stage {
 		case domain.CommitStageStarted, domain.CommitStageStateApplied, domain.CommitStageProgressMarked, domain.CommitStageSignalSaved:
 		default:
-			return nil, fmt.Errorf("pending commit 阶段非法: %q: %w", existingPending.Stage, errs.ErrToolConflict)
+			return nil, fmt.Errorf("invalid pending commit stage: %q: %w", existingPending.Stage, errs.ErrToolConflict)
 		}
 	}
 
 	a := requested
 	if existingPending != nil && existingPending.Stage != domain.CommitStageProgressMarked && existingPending.Stage != domain.CommitStageSignalSaved {
 		if len(existingPending.Payload) == 0 {
-			return nil, fmt.Errorf("第 %d 章存在旧版未完成提交，但缺少可重放 payload；拒绝使用新生成参数覆盖，请从最近 checkpoint 恢复或人工核对 meta/pending_commit.json: %w",
+			return nil, fmt.Errorf("chapter %d has a legacy incomplete commit without a replayable payload; refusing to overwrite with newly generated arguments—recover from the latest checkpoint or inspect meta/pending_commit.json manually: %w",
 				existingPending.Chapter, errs.ErrToolConflict)
 		}
 		if err := json.Unmarshal(existingPending.Payload, &a); err != nil {
 			return nil, fmt.Errorf("decode pending commit payload: %w: %w", errs.ErrStoreRead, err)
 		}
 		if a.Chapter != existingPending.Chapter {
-			return nil, fmt.Errorf("pending commit payload 章节不一致：记录=%d payload=%d: %w", existingPending.Chapter, a.Chapter, errs.ErrToolConflict)
+			return nil, fmt.Errorf("pending commit payload chapter mismatch: record=%d payload=%d: %w", existingPending.Chapter, a.Chapter, errs.ErrToolConflict)
 		}
 	}
 
@@ -122,7 +122,7 @@ func (t *CommitChapterTool) Execute(_ context.Context, args json.RawMessage) (js
 	completed := slices.Contains(progress.CompletedChapters, a.Chapter)
 	if existingPending != nil && (existingPending.Stage == domain.CommitStageProgressMarked || existingPending.Stage == domain.CommitStageSignalSaved) {
 		if !completed {
-			return nil, fmt.Errorf("pending commit 已到 %s，但 progress 未标记第 %d 章完成: %w", existingPending.Stage, a.Chapter, errs.ErrToolConflict)
+			return nil, fmt.Errorf("pending commit reached stage %s, but progress has not marked chapter %d complete: %w", existingPending.Stage, a.Chapter, errs.ErrToolConflict)
 		}
 		return t.finishPendingCommit(*existingPending, progress)
 	}
@@ -144,7 +144,7 @@ func (t *CommitChapterTool) Execute(_ context.Context, args json.RawMessage) (js
 
 	if existingPending != nil && existingPending.Rewrite {
 		if !completed {
-			return nil, fmt.Errorf("返工提交要求第 %d 章已存在终稿: %w", a.Chapter, errs.ErrToolConflict)
+			return nil, fmt.Errorf("rework commit requires chapter %d to already have a final text: %w", a.Chapter, errs.ErrToolConflict)
 		}
 		return t.executeRewriteCommit(a, progress, *existingPending, true)
 	}
@@ -183,7 +183,7 @@ func (t *CommitChapterTool) Execute(_ context.Context, args json.RawMessage) (js
 			if errors.Is(err, errs.ErrToolConflict) {
 				return nil, err
 			}
-			return nil, fmt.Errorf("章节当前不允许提交: %w: %w", errs.ErrToolPrecondition, err)
+			return nil, fmt.Errorf("chapter cannot be committed right now: %w: %w", errs.ErrToolPrecondition, err)
 		}
 		if progress.Flow != domain.FlowRewriting && progress.Flow != domain.FlowPolishing {
 			expected := progress.NextChapter()
@@ -199,7 +199,7 @@ func (t *CommitChapterTool) Execute(_ context.Context, args json.RawMessage) (js
 	if progress.Layered {
 		b, bErr := t.store.Outline.CheckArcBoundary(a.Chapter)
 		if bErr != nil {
-			return nil, fmt.Errorf("弧边界检测失败 chapter=%d: %w: %w", a.Chapter, errs.ErrStoreRead, bErr)
+			return nil, fmt.Errorf("arc boundary check failed for chapter=%d: %w: %w", a.Chapter, errs.ErrStoreRead, bErr)
 		}
 		if b == nil {
 			return nil, fmt.Errorf(
@@ -215,7 +215,7 @@ func (t *CommitChapterTool) Execute(_ context.Context, args json.RawMessage) (js
 	if existingPending != nil {
 		content = existingPending.DraftContent
 		if content == "" {
-			return nil, fmt.Errorf("第 %d 章未完成提交缺少 draft_content，无法证明恢复正文与原提交一致: %w",
+			return nil, fmt.Errorf("chapter %d incomplete commit is missing draft_content; cannot verify recovered prose matches the original commit: %w",
 				a.Chapter, errs.ErrToolConflict)
 		}
 	} else {
@@ -486,11 +486,11 @@ func (t *CommitChapterTool) validateRewriteDraft(chapter int, title string, prog
 	if changed {
 		return content, nil
 	}
-	mode := "重写"
+	mode := "rewrite"
 	if progress != nil && progress.Flow == domain.FlowPolishing {
-		mode = "打磨"
+		mode = "polish"
 	}
-	return "", fmt.Errorf("第 %d 章正文和标题均未发生变化，未检测到%s改动: %w",
+	return "", fmt.Errorf("chapter %d prose and title are unchanged; no %s changes detected: %w",
 		chapter, mode, errs.ErrToolPrecondition)
 }
 
@@ -538,22 +538,22 @@ func (t *CommitChapterTool) executeRewriteCommit(a commitArgs, progress *domain.
 	// 1. 只使用首次提交时冻结的返工正文，崩溃恢复不得采用随后被覆盖的 draft。
 	content := pending.DraftContent
 	if content == "" {
-		return nil, fmt.Errorf("第 %d 章返工提交缺少 draft_content，无法安全恢复: %w", chapter, errs.ErrToolConflict)
+		return nil, fmt.Errorf("chapter %d rework commit is missing draft_content; cannot recover safely: %w", chapter, errs.ErrToolConflict)
 	}
 	wordCount := domain.WordCount(content)
 
-	// 2. 正文或标题至少一项发生变化；标题打磨无需伪造正文改动。
+	// 2. At least prose or title must change; title polishing does not require artificial prose changes.
 	if !recovering {
 		changed, err := t.rewriteChanged(chapter, content, a.Title)
 		if err != nil {
 			return nil, err
 		}
 		if !changed {
-			mode := "重写"
+			mode := "rewrite"
 			if progress != nil && progress.Flow == domain.FlowPolishing {
-				mode = "打磨"
+				mode = "polish"
 			}
-			return nil, fmt.Errorf("第 %d 章正文和标题均未发生变化，未检测到%s改动: %w",
+			return nil, fmt.Errorf("chapter %d prose and title are unchanged; no %s changes detected: %w",
 				chapter, mode, errs.ErrToolPrecondition)
 		}
 	}
@@ -727,11 +727,11 @@ func (t *CommitChapterTool) refreshStyleStats(chapter int, content string) {
 		var err error
 		content, err = t.store.Drafts.LoadChapterText(chapter)
 		if err != nil {
-			slog.Error("风格统计索引更新失败", "module", "tools", "chapter", chapter, "err", err)
+			slog.Error("failed to update style stats index", "module", "tools", "chapter", chapter, "err", err)
 			return
 		}
 		if content == "" {
-			slog.Error("风格统计索引更新失败", "module", "tools", "chapter", chapter, "err", errors.New("终稿不存在"))
+			slog.Error("failed to update style stats index", "module", "tools", "chapter", chapter, "err", errors.New("final chapter text does not exist"))
 			return
 		}
 	}

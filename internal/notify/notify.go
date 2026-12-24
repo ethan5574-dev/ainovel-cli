@@ -157,12 +157,12 @@ func runSystem(ctx context.Context, nt Notification) error {
 		return exec.CommandContext(ctx, "osascript", "-e", script).Run()
 	case "linux":
 		if _, err := exec.LookPath("notify-send"); err != nil {
-			slog.Info("通知降级为日志（无 notify-send）", "module", "notify", "title", nt.Title, "body", nt.Body)
+			slog.Info("notification downgraded to log (notify-send not found)", "module", "notify", "title", nt.Title, "body", nt.Body)
 			return nil
 		}
 		return exec.CommandContext(ctx, "notify-send", nt.Title, nt.Body).Run()
 	default:
-		slog.Info("通知降级为日志（平台无 system 通道）", "module", "notify", "title", nt.Title, "body", nt.Body)
+		slog.Info("notification downgraded to log (platform has no system channel)", "module", "notify", "title", nt.Title, "body", nt.Body)
 		return nil
 	}
 }
@@ -189,7 +189,7 @@ func findPowerShell() (string, error) {
 			return path, nil
 		}
 	}
-	return "", fmt.Errorf("Windows 通知需要 PowerShell，但系统未找到 powershell.exe 或 pwsh.exe")
+	return "", fmt.Errorf("Windows notifications require PowerShell, but neither powershell.exe nor pwsh.exe was found")
 }
 
 const windowsNotificationScript = `$ErrorActionPreference = 'Stop'

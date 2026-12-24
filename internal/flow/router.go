@@ -165,10 +165,10 @@ func Route(s State) *Instruction {
 		return &Instruction{
 			Agent: "editor",
 			Task: fmt.Sprintf(
-				"复核 scope=%s、chapter=%d 的原评审返工：调用 novel_context(chapter=%d)，仅回读 working_memory.review_recheck 指定的修改章节并核对原问题，用 save_review_check 保存一次复核结论；保留未解决项，不新增返工或重做全量评审",
+				"Recheck the original review rework for scope=%s, chapter=%d: call novel_context(chapter=%d), re-read only the modified chapters specified by working_memory.review_recheck and verify the original issues, then save a single recheck conclusion with save_review_check; keep unresolved items without adding new rework or redoing a full review",
 				review.Scope, review.Chapter, review.Chapter,
 			),
-			Reason: "正文返工已排空，定向复核尚未完成",
+			Reason: "Prose rework has drained; targeted recheck is still pending",
 		}
 	}
 	if refresh := s.AggregateRefresh; refresh != nil {

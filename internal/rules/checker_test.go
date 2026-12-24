@@ -2,6 +2,8 @@ package rules
 
 import (
 	"testing"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // findViolation 在结果中按 rule + target 查找第一条违规。
@@ -142,5 +144,55 @@ func TestCheck_EmptyTargetsSkipped(t *testing.T) {
 	})
 	if len(vs) != 0 {
 		t.Errorf("empty targets should be skipped, got %+v", vs)
+	}
+}
+
+func TestCheck_VietnameseNFCAndCaseInsensitive(t *testing.T) {
+	nfcText := "Không khỏi bất ngờ. Cô không khỏi nhìn lại."
+	nfdText := norm.NFD.String(nfcText)
+	s := Structured{FatigueWords: map[string]int{"không khỏi": 1}}
+
+	for name, text := range map[string]string{"NFC": nfcText, "NFD": nfdText} {
+		vs := Check(text, s)
+		v := findViolation(vs, "fatigue_words", "không khỏi")
+		if v == nil || v.Actual != 2 {
+			t.Fatalf("%s: expected không khỏi x2, got %+v", name, vs)
+		}
+	}
+}
+
+func TestCheck_UnicodeWordBoundaries(t *testing.T) {
+	// "chợt" must NOT match inside another word, while matching punctuation boundaries.
+	text := "chợtnhiên bấtchợt chợta. Cô chợt, rồi (chợt) nhớ và chợt."
+	vs := Check(text, Structured{FatigueWords: map[string]int{"chợt": 1}})
+	v := findViolation(vs, "fatigue_words", "chợt")
+	if v == nil || v.Actual != 3 {
+		t.Fatalf("expected exactly 3 whole-word matches for chợt, got %+v", vs)
+	}
+
+	// Multi-word English case-insensitive whole-word check.
+	en := "It is worth noting that he couldn't help but pause."
+	vsEn := Check(en, Structured{
+		ForbiddenPhrases: []string{"it is worth noting"},
+		FatigueWords:     map[string]int{"couldn't help but": 1},
+	})
+	if len(vsEn) != 1 || vsEn[0].Rule != "forbidden_phrases" || vsEn[0].Actual != 1 {
+		t.Fatalf("unexpected English violations: %+v", vsEn)
+	}
+}
+
+func TestCheck_CurlyApostropheNormalization(t *testing.T) {
+	text := "He couldn\u2019t help but laugh. She couldn\u2019t help but smile. It\u2019s worth noting."
+	vs := Check(text, Structured{
+		ForbiddenPhrases: []string{"it's worth noting"},
+		FatigueWords:     map[string]int{"couldn't help but": 1},
+	})
+	fp := findViolation(vs, "forbidden_phrases", "it's worth noting")
+	if fp == nil || fp.Actual != 1 {
+		t.Fatalf("expected forbidden_phrases match with curly apostrophe, got %+v", vs)
+	}
+	fw := findViolation(vs, "fatigue_words", "couldn't help but")
+	if fw == nil || fw.Actual != 2 {
+		t.Fatalf("expected fatigue_words count=2 with curly apostrophe, got %+v", vs)
 	}
 }

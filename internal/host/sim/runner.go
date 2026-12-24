@@ -130,13 +130,13 @@ func generateStructured[T any](ctx context.Context, model LLMChat, contract llmc
 		Agent:        "simulation",
 		Hooks: llmcontract.Hooks{
 			Resolved: func(res llmcontract.Resolution) {
-				slog.Debug("仿写画像结构化协议选择", "contract", contract.Name,
+				slog.Debug("simulation structured protocol selected", "contract", contract.Name,
 					"structured_mode", res.Mode, "capability_source", res.Source,
 					"provider", res.Provider, "model", res.Model,
 					"schema_fingerprint", contract.Fingerprint())
 			},
 			Correction: func(ev llmcontract.Correction) {
-				slog.Warn("仿写画像输出自愈", "contract", contract.Name, "attempt", ev.Attempt,
+				slog.Warn("simulation output self-heal", "contract", contract.Name, "attempt", ev.Attempt,
 					"layer", ev.Layer, "structured_mode", ev.Mode, "err", ev.Err)
 			},
 		},

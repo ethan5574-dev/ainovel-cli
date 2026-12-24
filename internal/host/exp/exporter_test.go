@@ -73,7 +73,7 @@ func TestRun_HappyPath_DefaultsToNovelDir(t *testing.T) {
 		t.Fatalf("read output: %v", err)
 	}
 	text := string(data)
-	for _, want := range []string{"《光斑》", "Chapter 1  雨夜归人", "Chapter 3  余烬"} {
+	for _, want := range []string{"《光斑》", "Chapter 1: 雨夜归人", "Chapter 3: 余烬"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("output missing %q\nfull:\n%s", want, text)
 		}
@@ -104,7 +104,7 @@ func TestRun_UsesCommittedTitleForCompletedChapter(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(data)
-	if !strings.Contains(text, "Chapter 1  终稿标题") || strings.Contains(text, "计划标题") {
+	if !strings.Contains(text, "Chapter 1: 终稿标题") || strings.Contains(text, "计划标题") {
 		t.Fatalf("export title projection is wrong:\n%s", text)
 	}
 }

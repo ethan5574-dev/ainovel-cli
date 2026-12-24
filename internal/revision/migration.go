@@ -44,7 +44,7 @@ func MigrateLegacyBaseline(st *store.Store) error {
 	}
 	ledger, err := st.World.LoadForeshadowLedger()
 	if err != nil {
-		return fmt.Errorf("读取伏笔账本: %w", err)
+		return fmt.Errorf("read foreshadow ledger: %w", err)
 	}
 	updated := restoreDroppedPlants(existing, ledger)
 	if len(missing) == 0 {
@@ -134,7 +134,7 @@ func restoreDroppedPlants(records []domain.ChapterRecord, ledger []domain.Foresh
 		}
 		records[i].Facts.ForeshadowUpdates = domain.RestoreOwnPlants(plants, records[i].Facts.ForeshadowUpdates)
 		updated = append(updated, records[i])
-		slog.Warn("已从伏笔账本补回旧版返工丢失的伏笔埋设", "module", "migration", "chapter", records[i].Chapter, "count", len(plants))
+		slog.Warn("restored foreshadow plants dropped by legacy rework from ledger", "module", "migration", "chapter", records[i].Chapter, "count", len(plants))
 	}
 	return updated
 }

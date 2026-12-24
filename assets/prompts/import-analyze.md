@@ -11,8 +11,8 @@ The user message contains:
 
 ## Constraints (allowed values)
 
-- `hook_type` ∈ crisis / mystery / desire / emotion / choice。
-- `dominant_strand` ∈ quest / fire / constellation。
+- `hook_type` ∈ crisis / mystery / desire / emotion / choice.
+- `dominant_strand` ∈ quest / fire / constellation.
 - `foreshadow_updates[].action` ∈ plant / advance / resolve; `plant` must include `description`.
 - `summary` and `core_event` must not be empty.
 
@@ -21,3 +21,4 @@ The user message contains:
 - Extract only facts that **actually occur** in the text; do not invent or infer unwritten events.
 - Quiet chapters, letter chapters, and setting chapters may have an empty `characters` list and few events—these are valid literary forms, so do not fabricate material to fill quotas.
 - `character_evidence` / `world_evidence` are compact observations for whole-book synthesis; always attach the correct chapter number.
+- Language: Write all extracted and synthesized prose fields in the same language as the source novel.

@@ -22,11 +22,11 @@ func NewReviseOutlineTool(store *store.Store) *ReviseOutlineTool {
 }
 
 func (t *ReviseOutlineTool) Name() string  { return "revise_outline" }
-func (t *ReviseOutlineTool) Label() string { return "修订大纲" }
+func (t *ReviseOutlineTool) Label() string { return "Revise outline" }
 func (t *ReviseOutlineTool) Description() string {
-	return "修订尚未发生的大纲。从 from_chapter 起，用 replacement 完整替换后续计划：" +
-		"扁平大纲替换全书尾段，分层大纲替换该章所在弧的尾段；已完成或正在写作的章节不可移动。" +
-		"需要保留的后续章节必须一并放入 replacement。"
+	return "Revise unwritten outline entries. Starting at from_chapter, fully replace the remaining plan with replacement: " +
+		"for flat outlines, replace the book tail; for layered outlines, replace the tail of that chapter's arc. Completed or in-progress chapters cannot be moved. " +
+		"Any subsequent chapters you want to keep must be included in replacement."
 }
 
 func (t *ReviseOutlineTool) ReadOnly(json.RawMessage) bool        { return false }
@@ -41,9 +41,9 @@ func (t *ReviseOutlineTool) Schema() map[string]any {
 		schema.Property("scenes", schema.Array("Planned scenes; empty array if none", schema.String(""))).Required(),
 	)
 	return schema.Object(
-		schema.Property("from_chapter", schema.Int("从这一章开始替换尚未发生的计划")).Required(),
-		schema.Property("replacement", schema.Array("完整替换尾段；需要保留的后续章节也必须包含", entry)).Required(),
-		schema.Property("reason", schema.String("本次修订原因")).Required(),
+		schema.Property("from_chapter", schema.Int("Start replacing unwritten plans from this chapter")).Required(),
+		schema.Property("replacement", schema.Array("Full replacement tail; include any subsequent chapters to keep", entry)).Required(),
+		schema.Property("reason", schema.String("Reason for this revision")).Required(),
 	)
 }
 
@@ -60,7 +60,7 @@ func (t *ReviseOutlineTool) Execute(_ context.Context, args json.RawMessage) (js
 		return nil, fmt.Errorf("from_chapter must be > 0: %w", errs.ErrToolArgs)
 	}
 	if strings.TrimSpace(input.Reason) == "" {
-		return nil, fmt.Errorf("reason 不能为空: %w", errs.ErrToolArgs)
+		return nil, fmt.Errorf("reason cannot be empty: %w", errs.ErrToolArgs)
 	}
 
 	total, err := t.store.ReviseOutline(input.FromChapter, input.Replacement)

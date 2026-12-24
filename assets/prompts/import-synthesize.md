@@ -18,3 +18,4 @@ You are the **whole-book synthesizer** in an external-novel import pipeline. Giv
 
 - Synthesize only facts **actually supported** by the prose; do not fabricate unresolved threads just to enable continuation.
 - Return null for title when the prose cannot establish it. Code will infer a filename-based title; do not misrepresent it as the real title.
+- Language: Write all extracted and synthesized prose fields in the same language as the source novel.

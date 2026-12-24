@@ -21,3 +21,4 @@ Requirements:
 - Extract only structure, pacing, techniques, and aesthetic tendencies.
 - Do not output long sentences from the original text, and do not reuse character names, locations, or proprietary settings.
 - If the sample text is short, provide conservative conclusions.
+- Language: Write all extracted observations and rules in the same language as the source text(s) (or English if mixed).

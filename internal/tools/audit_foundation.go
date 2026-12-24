@@ -13,8 +13,8 @@ import (
 	"github.com/voocel/ainovel-cli/internal/store"
 )
 
-// AuditFoundationTool 接收 Architect 对已落盘基础设定的语义审查结论。
-// 文学与跨文件语义由模型判断；工具只保证审查版本、结论和状态迁移一致。
+// AuditFoundationTool receives the Architect's semantic review of persisted foundations.
+// Literary and cross-file semantics are judged by the model; the tool only ensures version, verdict, and state transitions stay consistent.
 type AuditFoundationTool struct {
 	store *store.Store
 }
@@ -25,10 +25,10 @@ func NewAuditFoundationTool(store *store.Store) *AuditFoundationTool {
 
 func (t *AuditFoundationTool) Name() string { return "audit_foundation" }
 func (t *AuditFoundationTool) Description() string {
-	return "Check semantic consistency across persisted book, premise, outline, characters, world_rules, and compass." +
-		"必须先重新调用 novel_context，并原样传入 foundation_status.fingerprint。"
+	return "Check semantic consistency across persisted book, premise, outline, characters, world_rules, and compass. " +
+		"Must call novel_context again first and pass foundation_status.fingerprint verbatim."
 }
-func (t *AuditFoundationTool) Label() string                          { return "审查设定" }
+func (t *AuditFoundationTool) Label() string                          { return "Audit foundation" }
 func (t *AuditFoundationTool) ReadOnly(_ json.RawMessage) bool        { return false }
 func (t *AuditFoundationTool) ConcurrencySafe(_ json.RawMessage) bool { return false }
 func (t *AuditFoundationTool) StrictSchema() bool                     { return true }
@@ -36,15 +36,15 @@ func (t *AuditFoundationTool) StrictSchema() bool                     { return t
 func (t *AuditFoundationTool) Schema() map[string]any {
 	issue := schema.Object(
 		schema.Property("artifact", schema.String("Affected artifact, e.g. book/premise/characters/layered_outline/world_rules/compass")).Required(),
-		schema.Property("description", schema.String("跨文件语义问题")).Required(),
-		schema.Property("evidence", schema.String("来自已落盘内容的具体冲突证据")).Required(),
-		schema.Property("suggestion", llmcontract.Nullable(schema.String("推荐修改方向；无需建议时为 null"))).Required(),
+		schema.Property("description", schema.String("Cross-file semantic issue")).Required(),
+		schema.Property("evidence", schema.String("Concrete conflicting evidence from persisted content")).Required(),
+		schema.Property("suggestion", llmcontract.Nullable(schema.String("Recommended fix direction; null if no suggestion is needed"))).Required(),
 	)
 	return schema.Object(
-		schema.Property("fingerprint", schema.String("novel_context 返回的 foundation_status.fingerprint")).Required(),
-		schema.Property("ready", schema.Bool("所有基础设定是否已语义一致，可以进入写作")).Required(),
-		schema.Property("summary", schema.String("审查结论摘要")).Required(),
-		schema.Property("issues", schema.Array("发现的跨文件语义问题；ready=true 时为空数组", issue)).Required(),
+		schema.Property("fingerprint", schema.String("foundation_status.fingerprint returned by novel_context")).Required(),
+		schema.Property("ready", schema.Bool("Whether all foundations are semantically consistent and ready to enter writing")).Required(),
+		schema.Property("summary", schema.String("Summary of the audit conclusion")).Required(),
+		schema.Property("issues", schema.Array("Cross-file semantic issues found; empty array when ready=true", issue)).Required(),
 	)
 }
 
@@ -66,7 +66,7 @@ func (t *AuditFoundationTool) Execute(_ context.Context, args json.RawMessage) (
 	}
 	for _, item := range missing {
 		if item != "foundation_audit" {
-			return nil, fmt.Errorf("基础设定尚缺 %s，不能审查: %w", item, errs.ErrToolPrecondition)
+			return nil, fmt.Errorf("foundation is missing %s and cannot be audited: %w", item, errs.ErrToolPrecondition)
 		}
 	}
 	current, err := t.store.FoundationFingerprint()
@@ -74,17 +74,17 @@ func (t *AuditFoundationTool) Execute(_ context.Context, args json.RawMessage) (
 		return nil, fmt.Errorf("fingerprint foundation: %w: %w", errs.ErrStoreRead, err)
 	}
 	if audit.Fingerprint != current {
-		return nil, fmt.Errorf("基础设定已发生变化；请重新调用 novel_context 获取最新 fingerprint 后再审查: %w", errs.ErrToolConflict)
+		return nil, fmt.Errorf("foundation has changed; call novel_context again to get the latest fingerprint before auditing: %w", errs.ErrToolConflict)
 	}
 	if audit.Ready && len(audit.Issues) > 0 {
-		return nil, fmt.Errorf("ready=true 时 issues 必须为空: %w", errs.ErrToolArgs)
+		return nil, fmt.Errorf("issues must be empty when ready=true: %w", errs.ErrToolArgs)
 	}
 	if !audit.Ready && len(audit.Issues) == 0 {
-		return nil, fmt.Errorf("ready=false 时必须给出具体 issues: %w", errs.ErrToolArgs)
+		return nil, fmt.Errorf("concrete issues are required when ready=false: %w", errs.ErrToolArgs)
 	}
 	for i, issue := range audit.Issues {
 		if strings.TrimSpace(issue.Artifact) == "" || strings.TrimSpace(issue.Description) == "" || strings.TrimSpace(issue.Evidence) == "" {
-			return nil, fmt.Errorf("issues[%d] 必须包含 artifact、description 和 evidence: %w", i, errs.ErrToolArgs)
+			return nil, fmt.Errorf("issues[%d] must include artifact, description, and evidence: %w", i, errs.ErrToolArgs)
 		}
 	}
 
@@ -96,7 +96,7 @@ func (t *AuditFoundationTool) Execute(_ context.Context, args json.RawMessage) (
 		"issues":           audit.Issues,
 	}
 	if !audit.Ready {
-		result["next_action"] = "按 issues 修正对应基础设定，重新调用 novel_context 后再次审查"
+		result["next_action"] = "Fix the corresponding foundation artifacts according to issues, call novel_context again, and re-audit"
 		return json.Marshal(result)
 	}
 

@@ -36,7 +36,7 @@ func NewEditChapterTool(s *store.Store) *EditChapterTool {
 }
 
 func (t *EditChapterTool) Name() string  { return "edit_chapter" }
-func (t *EditChapterTool) Label() string { return "编辑章节" }
+func (t *EditChapterTool) Label() string { return "Edit chapter" }
 
 // ReadOnly 明确声明写工具（配合 ConcurrencySafeTool 防止被并发调度）。
 func (t *EditChapterTool) ReadOnly(_ json.RawMessage) bool { return false }
@@ -45,26 +45,26 @@ func (t *EditChapterTool) ReadOnly(_ json.RawMessage) bool { return false }
 // 即使不同章节并行也会穿插 checkpoint 顺序。统一串行最稳。
 func (t *EditChapterTool) ConcurrencySafe(_ json.RawMessage) bool { return false }
 
-// ActivityDescription 供 UI/日志展示当前工具的活动描述。
-func (t *EditChapterTool) ActivityDescription(_ json.RawMessage) string { return "编辑章节草稿" }
+// ActivityDescription provides a human-readable activity description for UI and logs.
+func (t *EditChapterTool) ActivityDescription(_ json.RawMessage) string { return "Editing chapter draft" }
 
 func (t *EditChapterTool) Description() string {
-	return "Perform targeted string replacement only on completed chapters in PendingRewrites (preferred for polishing; uses fewer tokens than whole-chapter rewriting)." +
-		"Do not use this tool for initial drafts; overwrite serious flaws using draft_chapter(mode=\"write\")." +
-		"找到 old_string 并替换为 new_string，要求精确匹配且唯一（多处匹配需 replace_all=true）。" +
-		"old_string 必须从最近一次 read_chapter(source=\"draft\") 的返回中逐字复制，禁止凭记忆重构原文；" +
-		"注意返回值是 JSON 字符串，\\n 须还原为真实换行。draft_chapter 改写过草稿后必须先重新 read_chapter 再编辑。" +
-		"匹配失败的报错会附上草稿中最接近的候选片段，请从候选逐字复制后重试。" +
-		"写入 drafts/{ch}.draft.md；drafts 不存在时自动从 chapters 播种。" +
-		"章节已完成且不在 PendingRewrites 队列中时拒绝执行。每次调用只改一处，多处修改请多次调用。"
+	return "Perform targeted string replacement only on completed chapters in PendingRewrites (preferred for polishing; uses fewer tokens than whole-chapter rewriting). " +
+		"Do not use this tool for initial drafts; overwrite serious flaws using draft_chapter(mode=\"write\"). " +
+		"Find old_string and replace it with new_string; the match must be exact and unique (set replace_all=true for multiple matches). " +
+		"old_string must be copied verbatim from the most recent read_chapter(source=\"draft\") response; never reconstruct prose from memory. " +
+		"Note that the returned value is a JSON string, so \\n must be converted back to real newlines. After rewriting a draft with draft_chapter, call read_chapter again before editing. " +
+		"On a match failure, the error includes the closest candidate snippets from the draft; copy verbatim from a candidate and retry. " +
+		"Writes drafts/{ch}.draft.md; automatically seeds from chapters if no draft exists. " +
+		"Refuses to run if the chapter is completed and not in PendingRewrites. Each call edits one spot; make multiple calls for multiple edits."
 }
 
 func (t *EditChapterTool) Schema() map[string]any {
 	return schema.Object(
 		schema.Property("chapter", schema.Int("Chapter number")).Required(),
-		schema.Property("old_string", schema.String("要替换的原文精确片段，多行需包含换行；不加 replace_all 时必须在草稿中唯一出现")).Required(),
-		schema.Property("new_string", schema.String("替换后的新文本")).Required(),
-		schema.Property("replace_all", schema.Bool("替换所有匹配（默认 false）")),
+		schema.Property("old_string", schema.String("Exact original snippet to replace, including newlines for multiline edits; must be unique in the draft unless replace_all is true")).Required(),
+		schema.Property("new_string", schema.String("Replacement text")).Required(),
+		schema.Property("replace_all", schema.Bool("Replace all matches (default false)")),
 	)
 }
 
@@ -82,10 +82,10 @@ func (t *EditChapterTool) Execute(ctx context.Context, args json.RawMessage) (js
 		return nil, fmt.Errorf("chapter must be > 0: %w", errs.ErrToolArgs)
 	}
 	if a.OldString == "" {
-		return nil, fmt.Errorf("old_string 不能为空: %w", errs.ErrToolArgs)
+		return nil, fmt.Errorf("old_string cannot be empty: %w", errs.ErrToolArgs)
 	}
 	if a.OldString == a.NewString {
-		return nil, fmt.Errorf("old_string 与 new_string 相同，无需修改: %w", errs.ErrToolArgs)
+		return nil, fmt.Errorf("old_string and new_string are identical; no change needed: %w", errs.ErrToolArgs)
 	}
 	if err := t.store.Progress.ValidateChapterWork(a.Chapter); err != nil {
 		return nil, err
@@ -125,7 +125,7 @@ func (t *EditChapterTool) Execute(ctx context.Context, args json.RawMessage) (js
 			return nil, fmt.Errorf("load draft: %w: %w", errs.ErrStoreRead, err)
 		}
 		if !strings.Contains(strings.ReplaceAll(draft, "\r\n", "\n"), old) {
-			return nil, fmt.Errorf("多行 old_string 未在第 %d 章草稿中逐字出现：请重新 read_chapter(source=\"draft\") 后逐字复制，或只改一两行: %w", a.Chapter, errs.ErrToolPrecondition)
+			return nil, fmt.Errorf("multiline old_string was not found verbatim in chapter %d draft: call read_chapter(source=\"draft\") and copy verbatim, or edit only one or two lines: %w", a.Chapter, errs.ErrToolPrecondition)
 		}
 	}
 
@@ -157,7 +157,7 @@ func (t *EditChapterTool) Execute(ctx context.Context, args json.RawMessage) (js
 		return result, nil
 	}
 	passthrough["chapter"] = a.Chapter
-	passthrough["next_step"] = "edit 已落盘。仍有硬伤可再次 edit_chapter；否则 check_consistency 后 commit_chapter"
+	passthrough["next_step"] = "Edit persisted. Call edit_chapter again if flaws remain; otherwise run check_consistency and then commit_chapter"
 	return json.Marshal(passthrough)
 }
 
@@ -178,7 +178,7 @@ func (t *EditChapterTool) ensureDraft(chapter int) error {
 		return fmt.Errorf("load chapter: %w: %w", errs.ErrStoreRead, err)
 	}
 	if text == "" {
-		return fmt.Errorf("第 %d 章无草稿也无终稿，请先调 draft_chapter(mode=write, chapter=%d) 创建初稿: %w", chapter, chapter, errs.ErrToolPrecondition)
+		return fmt.Errorf("chapter %d has neither a draft nor a final text; call draft_chapter(mode=write, chapter=%d) first to create an initial draft: %w", chapter, chapter, errs.ErrToolPrecondition)
 	}
 	if err := t.store.Drafts.SaveDraft(chapter, text); err != nil {
 		return fmt.Errorf("seed draft from chapter: %w: %w", errs.ErrStoreWrite, err)

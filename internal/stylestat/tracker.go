@@ -3,13 +3,15 @@ package stylestat
 import (
 	"slices"
 	"sort"
+	"strings"
 	"sync"
+
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/voocel/ainovel-cli/internal/utils"
 )
 
-// Tracker 按章节维护全书风格统计。首次载入每章一次；新增或重写时只分析变化章节。
-// Snapshot 会缓存派生结果，同一书状态下 Writer/Editor 的重复读取不再重算。
+// Tracker maintains book-wide style stats incrementally by chapter, matching Compute.
 type Tracker struct {
 	mu sync.Mutex
 
@@ -30,7 +32,7 @@ type chapterStats struct {
 	text        string
 	patterns    []int
 	sentences   map[string]int
-	endingRunes int
+	endingWords int
 	hasEnding   bool
 	openingTime bool
 }
@@ -48,7 +50,7 @@ func NewTracker() *Tracker {
 	}
 }
 
-// Upsert 新增或替换一章。正文未变化时不推进版本。
+// Upsert adds or replaces a chapter. Unchanged text does not bump version.
 func (t *Tracker) Upsert(chapter int, text string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -67,7 +69,7 @@ func (t *Tracker) Upsert(chapter int, text string) {
 	t.cacheReady = false
 }
 
-// Remove 删除一章；不存在时无操作。
+// Remove deletes a chapter if present.
 func (t *Tracker) Remove(chapter int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -83,7 +85,7 @@ func (t *Tracker) Remove(chapter int) {
 	t.cacheReady = false
 }
 
-// Snapshot 返回与 Compute 等价的当前统计快照。
+// Snapshot returns a stats snapshot equivalent to Compute.
 func (t *Tracker) Snapshot(titles, stopwords []string) *Stats {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -187,7 +189,7 @@ func (t *Tracker) snapshot(titles, stopwords []string) *Stats {
 			continue
 		}
 		stats.RepeatedSentences = append(stats.RepeatedSentences, SentenceStat{
-			Text:     utils.TruncateRunes(sentence, 40),
+			Text:     utils.TruncateRunes(sentence, 80),
 			Chapters: aggregate.chapters,
 			Count:    aggregate.count,
 		})
@@ -208,8 +210,8 @@ func (t *Tracker) snapshot(titles, stopwords []string) *Stats {
 		if !chapter.hasEnding {
 			continue
 		}
-		endingLengths = append(endingLengths, chapter.endingRunes)
-		if chapter.endingRunes <= shortEndingRunes {
+		endingLengths = append(endingLengths, chapter.endingWords)
+		if chapter.endingWords <= shortEndingWords {
 			shortEndings++
 		}
 	}
@@ -217,7 +219,7 @@ func (t *Tracker) snapshot(titles, stopwords []string) *Stats {
 		sort.Ints(endingLengths)
 		stats.Ending = EndingStat{
 			ShortRatio:  round2(float64(shortEndings) / float64(len(endingLengths))),
-			MedianRunes: endingLengths[len(endingLengths)/2],
+			MedianWords: endingLengths[len(endingLengths)/2],
 		}
 	}
 
@@ -227,27 +229,29 @@ func (t *Tracker) snapshot(titles, stopwords []string) *Stats {
 }
 
 func analyzeChapter(text string) chapterStats {
+	lower := normalizeForMatch(text)
 	stats := chapterStats{
 		text:      text,
 		patterns:  make([]int, len(patternDefs)),
 		sentences: chapterSentenceCounts(text),
 	}
 	for i, def := range patternDefs {
-		stats.patterns[i] = len(def.re.FindAllStringIndex(text, -1))
+		stats.patterns[i] = countPattern(lower, def)
 	}
 	if ending := lastNonEmptyLine(text); ending != "" {
-		stats.endingRunes = len([]rune(ending))
+		stats.endingWords = countWords(ending)
 		stats.hasEnding = true
 	}
-	stats.openingTime = openingTimeRe.MatchString(firstParagraph(text))
+	stats.openingTime = hasOpeningTime(text)
 	return stats
 }
 
 func chapterSentenceCounts(text string) map[string]int {
+	body := stripHeadingLines(norm.NFC.String(text))
 	counts := make(map[string]int)
-	for _, sentence := range sentenceSplit.Split(text, -1) {
-		sentence = trimWrappedQuotes(sentence)
-		if len([]rune(sentence)) < 12 {
+	for _, raw := range sentenceSplit.Split(body, -1) {
+		sentence := normalizeSentence(raw)
+		if len(strings.Fields(sentence)) < 6 {
 			continue
 		}
 		counts[sentence]++

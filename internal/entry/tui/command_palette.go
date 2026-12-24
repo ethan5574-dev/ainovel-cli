@@ -148,16 +148,16 @@ func (m Model) commandUnavailable(needsIdle bool) string {
 		return ""
 	}
 	if m.abortPending || m.snapshot.RuntimeState == "pausing" {
-		return "正在暂停，请等待暂停完成后重试"
+		return "Pausing; please wait until pause finishes and try again"
 	}
 	if m.starting {
-		return "正在启动创作，请等待启动完成后重试"
+		return "Starting generation; please wait until startup finishes and try again"
 	}
 	if m.snapshot.IsRunning {
 		if m.compActive {
-			return "Esc 关闭面板，再按 Esc 暂停；等待暂停完成"
+			return "Press Esc to close the palette, then Esc again to pause; wait for pause to finish"
 		}
-		return "请按 Esc 暂停创作，等待暂停完成后重试"
+		return "Press Esc to pause generation, wait for pause to finish, and try again"
 	}
 	return ""
 }
@@ -214,7 +214,7 @@ func renderCommandPalette(width int, items []commandPaletteItem, cursor int) str
 		// making the actual width in Chinese twice the expected, causing the modal to overflow.
 		description := item.Description
 		if item.Unavailable != "" {
-			description = "暂不可用 · " + description
+			description = "Unavailable · " + description
 			descRenderer = mutedStyle
 		}
 		desc := truncateWidth(description, max(12, contentW-18))
@@ -230,7 +230,7 @@ func renderCommandPalette(width int, items []commandPaletteItem, cursor int) str
 	if selectedIdx < 0 || selectedIdx >= len(visible) {
 		selectedIdx = 0
 	}
-	hint := "↑↓ 选择 · Tab/Enter 接受 · Esc 关闭"
+	hint := "↑↓ Select · Tab/Enter Accept · Esc Close"
 	if unavailable := visible[selectedIdx].Unavailable; unavailable != "" {
 		hint = unavailable
 	}

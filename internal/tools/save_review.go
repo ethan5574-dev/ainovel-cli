@@ -27,11 +27,11 @@ func NewSaveReviewTool(store *store.Store) *SaveReviewTool {
 
 func (t *SaveReviewTool) Name() string { return "save_review" }
 func (t *SaveReviewTool) Description() string {
-	return "保存审阅结果并更新流程状态。verdict 为 accept/polish/rewrite 之一。" +
-		"Editor 依据完整上下文作出 verdict，工具只校验事实并原子更新 Progress。" +
-		"返回结构化事实：verdict / affected_chapters / next_flow / next_chapter"
+	return "Save the review result and update workflow state. verdict must be one of accept/polish/rewrite. " +
+		"Editor chooses the verdict from full context; the tool validates facts and updates Progress atomically. " +
+		"Returns structured facts: verdict / affected_chapters / next_flow / next_chapter."
 }
-func (t *SaveReviewTool) Label() string { return "保存审阅" }
+func (t *SaveReviewTool) Label() string { return "Save review" }
 
 // 写工具（同时更新 reviews/ 与 Progress 的 PendingRewrites/Flow），禁止并发。
 func (t *SaveReviewTool) ReadOnly(_ json.RawMessage) bool        { return false }
@@ -40,29 +40,29 @@ func (t *SaveReviewTool) StrictSchema() bool                     { return true }
 
 func (t *SaveReviewTool) Schema() map[string]any {
 	issueSchema := schema.Object(
-		schema.Property("type", schema.String("问题维度；可使用评审提示中的基础维度，也可写更准确的具体维度")).Required(),
-		schema.Property("severity", schema.Enum("严重程度", "critical", "error", "warning")).Required(),
-		schema.Property("description", schema.String("问题描述")).Required(),
-		schema.Property("evidence", schema.String("证据：原文片段、具体情节或状态数据")).Required(),
-		schema.Property("suggestion", llmcontract.Nullable(schema.String("修改建议；无需建议时为 null"))).Required(),
+		schema.Property("type", schema.String("Issue dimension; use a base dimension from the review prompt or a more specific dimension")).Required(),
+		schema.Property("severity", schema.Enum("Severity", "critical", "error", "warning")).Required(),
+		schema.Property("description", schema.String("Issue description")).Required(),
+		schema.Property("evidence", schema.String("Evidence: verbatim excerpt, concrete plot event, or state data")).Required(),
+		schema.Property("suggestion", llmcontract.Nullable(schema.String("Suggested fix; null if no suggestion is needed"))).Required(),
 		schema.Property("chapters", schema.Array("Chapters containing evidence of this issue; arc reviews must stay within the assigned range", schema.Int("Chapter number"))).Required(),
-		schema.Property("requires_change", schema.Bool("该问题是否应立即触发所列章节返工，由 Editor 结合整体阅读体验判断")).Required(),
+		schema.Property("requires_change", schema.Bool("Whether this issue should immediately trigger rework of the listed chapters, judged by Editor against overall reading experience")).Required(),
 	)
 	dimensionSchema := schema.Object(
-		schema.Property("dimension", schema.String("评价维度；由当前评审任务和 rubric 决定")).Required(),
-		schema.Property("score", schema.Int("评分（0-100）")).Required(),
-		schema.Property("comment", schema.String("该维度的简要结论和证据；每个维度必填")).Required(),
+		schema.Property("dimension", schema.String("Evaluation dimension determined by the current review task and rubric")).Required(),
+		schema.Property("score", schema.Int("Score (0-100)")).Required(),
+		schema.Property("comment", schema.String("Brief conclusion and evidence for this dimension; required for every dimension")).Required(),
 	)
 	return schema.Object(
 		schema.Property("chapter", schema.Int("Reviewed chapter number (latest chapter number for a global review)")).Required(),
-		schema.Property("scope", schema.Enum("审阅范围", "chapter", "global", "arc")).Required(),
-		schema.Property("dimensions", schema.Array("分维度评分；基础 rubric 由 Editor 提示提供，可按任务补充更具体维度", dimensionSchema)).Required(),
-		schema.Property("issues", schema.Array("发现的问题", issueSchema)).Required(),
-		schema.Property("contract_status", llmcontract.Nullable(schema.Enum("章节契约完成度；不适用时为 null", "met", "partial", "missed"))).Required(),
-		schema.Property("contract_misses", schema.Array("未完成或违背的 contract 条目；无则为空数组", schema.String(""))).Required(),
-		schema.Property("contract_notes", llmcontract.Nullable(schema.String("对 contract 履行情况的简要说明；无则为 null"))).Required(),
-		schema.Property("verdict", schema.Enum("审阅结论；accept 只允许 warning 或无问题，不得同时声明 critical/error", "accept", "polish", "rewrite")).Required(),
-		schema.Property("summary", schema.String("审阅总结")).Required(),
+		schema.Property("scope", schema.Enum("Review scope", "chapter", "global", "arc")).Required(),
+		schema.Property("dimensions", schema.Array("Per-dimension scores; base rubric comes from the Editor prompt, and task-specific dimensions may be added", dimensionSchema)).Required(),
+		schema.Property("issues", schema.Array("Issues found", issueSchema)).Required(),
+		schema.Property("contract_status", llmcontract.Nullable(schema.Enum("Chapter contract fulfillment; null if not applicable", "met", "partial", "missed"))).Required(),
+		schema.Property("contract_misses", schema.Array("Incomplete or violated contract items; empty array if none", schema.String(""))).Required(),
+		schema.Property("contract_notes", llmcontract.Nullable(schema.String("Brief note on contract fulfillment; null if none"))).Required(),
+		schema.Property("verdict", schema.Enum("Review verdict; accept allows only warnings or no issues and may not declare critical/error issues", "accept", "polish", "rewrite")).Required(),
+		schema.Property("summary", schema.String("Review summary")).Required(),
 	)
 }
 
@@ -142,7 +142,7 @@ func (t *SaveReviewTool) Execute(_ context.Context, args json.RawMessage) (json.
 		return nil, fmt.Errorf("load review recheck: %w", err)
 	}
 	if check != nil && len(progress.PendingRewrites) == 0 {
-		return nil, fmt.Errorf("须先用 save_review_check 完成当前定向复核，不得发起下一轮返工: %w", errs.ErrToolPrecondition)
+		return nil, fmt.Errorf("must complete the current targeted recheck with save_review_check before starting another rework round: %w", errs.ErrToolPrecondition)
 	}
 	switch r.Scope {
 	case "arc":

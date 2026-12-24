@@ -95,12 +95,12 @@ func NewContextTool(
 
 func (t *ContextTool) Name() string { return "novel_context" }
 func (t *ContextTool) Description() string {
-	return "获取小说当前状态和创作上下文。" +
+	return "Get the current novel state and creative context. " +
 		"Without chapter: return progress_status (phase/flow/next_chapter/pending_rewrites) and a compact planning overview to determine the next action; " +
-		"Long-form Architect may pass volume + arc to focus on an arc: expanded arcs include chapter details; skeletons include title/goal/estimated_chapters." +
-		"传 chapter=N：额外返回该章的前情摘要、伏笔、角色状态、风格规则等写作上下文"
+		"Long-form Architect may pass volume + arc to focus on an arc: expanded arcs include chapter details; skeletons include title/goal/estimated_chapters. " +
+		"With chapter=N: also return prior summaries, foreshadowing, character states, style rules, and other writing context for that chapter."
 }
-func (t *ContextTool) Label() string { return "加载上下文" }
+func (t *ContextTool) Label() string { return "Load context" }
 
 // 纯读工具，可被并发调度。
 func (t *ContextTool) ReadOnly(_ json.RawMessage) bool        { return true }
@@ -145,7 +145,7 @@ func (t *ContextTool) Execute(_ context.Context, args json.RawMessage) (json.Raw
 		t.buildChapterContext(result, state, reads)
 		// Episodic memory records already-written prose, not material to be written.
 		if epi, ok := result["episodic_memory"].(map[string]any); ok && len(epi) > 0 {
-			epi["_usage"] = "本容器为已写入正文的事实备忘（供一致性与衔接对照）；在新章正文中原样复述这些内容属于重复缺陷"
+			epi["_usage"] = "This container holds factual memos of already-written prose (for consistency and continuity reference); repeating this content verbatim in a new chapter is a repetition defect"
 		}
 		t.buildReviewRecheck(result, a.Chapter, reads)
 	} else {
@@ -238,76 +238,76 @@ func buildLoadingSummary(result map[string]any, chapter int) string {
 	var items []string
 
 	if n := firstSliceLen(episodic["character_snapshots"], foundation["character_snapshots"]); n > 0 {
-		items = append(items, fmt.Sprintf("角色:%d(快照)", n))
+		items = append(items, fmt.Sprintf("characters:%d(snapshot)", n))
 	} else if n := firstSliceLen(episodic["characters"], foundation["characters"]); n > 0 {
-		items = append(items, fmt.Sprintf("角色:%d", n))
+		items = append(items, fmt.Sprintf("characters:%d", n))
 	}
 
 	if len(working) > 0 {
-		items = append(items, fmt.Sprintf("工作记忆:%d", len(working)))
+		items = append(items, fmt.Sprintf("working_memory:%d", len(working)))
 	}
 	if len(episodic) > 0 {
-		items = append(items, fmt.Sprintf("情节记忆:%d", len(episodic)))
+		items = append(items, fmt.Sprintf("episodic_memory:%d", len(episodic)))
 	}
 	if len(planning) > 0 {
-		items = append(items, fmt.Sprintf("规划记忆:%d", len(planning)))
+		items = append(items, fmt.Sprintf("planning_memory:%d", len(planning)))
 	}
 	if len(foundation) > 0 {
-		items = append(items, fmt.Sprintf("基础记忆:%d", len(foundation)))
+		items = append(items, fmt.Sprintf("foundation_memory:%d", len(foundation)))
 	}
 
 	if n := firstSliceLen(working["volume_summaries"], planning["volume_summaries"]); n > 0 {
-		items = append(items, fmt.Sprintf("卷摘要:%d", n))
+		items = append(items, fmt.Sprintf("volume_summaries:%d", n))
 	}
 	if n := firstSliceLen(working["arc_summaries"], planning["arc_summaries"]); n > 0 {
-		items = append(items, fmt.Sprintf("弧摘要:%d", n))
+		items = append(items, fmt.Sprintf("arc_summaries:%d", n))
 	}
 	if n := sliceLen(working["recent_summaries"]); n > 0 {
-		items = append(items, fmt.Sprintf("章摘要:%d", n))
+		items = append(items, fmt.Sprintf("chapter_summaries:%d", n))
 	}
 
 	if n := sliceLen(planning["layered_outline"]); n > 0 {
-		items = append(items, fmt.Sprintf("分层大纲:%d卷", n))
+		items = append(items, fmt.Sprintf("layered_outline:%d_vols", n))
 	}
 
 	if n := sliceLen(working["timeline"]); n > 0 {
-		items = append(items, fmt.Sprintf("时间线:%d", n))
+		items = append(items, fmt.Sprintf("timeline:%d", n))
 	}
 	if n := firstSliceLen(episodic["foreshadow_ledger"], foundation["foreshadow_ledger"]); n > 0 {
-		items = append(items, fmt.Sprintf("伏笔:%d", n))
+		items = append(items, fmt.Sprintf("foreshadow:%d", n))
 	}
 	if n := sliceLen(episodic["relationship_state"]); n > 0 {
-		items = append(items, fmt.Sprintf("关系:%d", n))
+		items = append(items, fmt.Sprintf("relationships:%d", n))
 	}
 	if n := sliceLen(episodic["recent_state_changes"]); n > 0 {
-		items = append(items, fmt.Sprintf("状态变化:%d", n))
+		items = append(items, fmt.Sprintf("state_changes:%d", n))
 	}
 	if _, ok := working["previous_tail"]; ok {
-		items = append(items, "前章尾部:ok")
+		items = append(items, "previous_tail:ok")
 	}
 	if _, ok := referencePack["style_rules"]; ok {
-		items = append(items, "风格规则:ok")
+		items = append(items, "style_rules:ok")
 	}
 	if n := sliceLen(episodic["related_chapters"]); n > 0 {
-		items = append(items, fmt.Sprintf("相关章:%d", n))
+		items = append(items, fmt.Sprintf("related_chapters:%d", n))
 	}
 	if selected, ok := result["selected_memory"].(map[string]any); ok && len(selected) > 0 {
 		if n := sliceLen(selected["story_threads"]); n > 0 {
-			items = append(items, fmt.Sprintf("线索召回:%d", n))
+			items = append(items, fmt.Sprintf("story_threads:%d", n))
 		}
 		if n := sliceLen(selected["review_lessons"]); n > 0 {
-			items = append(items, fmt.Sprintf("评审召回:%d", n))
+			items = append(items, fmt.Sprintf("review_lessons:%d", n))
 		}
 	}
 
 	if refs, ok := referencePack["references"].(map[string]string); ok && len(refs) > 0 {
-		items = append(items, fmt.Sprintf("参考:%d项", len(refs)))
+		items = append(items, fmt.Sprintf("references:%d", len(refs)))
 	}
 	if len(referencePack) > 0 {
 		items = append(items, fmt.Sprintf("Reference pack:%d", len(referencePack)))
 	}
 	if _, ok := result["memory_policy"]; ok {
-		items = append(items, "记忆策略:ok")
+		items = append(items, "memory_policy:ok")
 	}
 	if _, ok := working["simulation_profile"]; ok {
 		items = append(items, "Simulation profile:ok")
@@ -315,7 +315,7 @@ func buildLoadingSummary(result map[string]any, chapter int) string {
 		items = append(items, "Simulation profile:ok")
 	}
 	if warnings, ok := result["_warnings"].([]string); ok && len(warnings) > 0 {
-		items = append(items, fmt.Sprintf("告警:%d", len(warnings)))
+		items = append(items, fmt.Sprintf("warnings:%d", len(warnings)))
 	}
 	if len(items) > 0 {
 		parts = append(parts, strings.Join(items, " "))
@@ -611,7 +611,7 @@ func (t *ContextTool) buildRelatedChapters(
 				break
 			}
 			if ch, ok := appearances[name]; ok {
-				add(ch, fmt.Sprintf("角色'%s'最后出场章", name))
+				add(ch, fmt.Sprintf("Last appearance of character '%s'", name))
 			}
 		}
 	}
@@ -623,7 +623,7 @@ func (t *ContextTool) buildRelatedChapters(
 		}
 		ch := findLastStateChange(stateChanges, name, chapter)
 		if ch > 0 && ch <= chapter-recentWindow {
-			add(ch, fmt.Sprintf("'%s'状态变化章", name))
+			add(ch, fmt.Sprintf("State change chapter for '%s'", name))
 		}
 	}
 
@@ -640,7 +640,7 @@ func (t *ContextTool) buildRelatedChapters(
 			_, aIn := charSet[r.CharacterA]
 			_, bIn := charSet[r.CharacterB]
 			if aIn && bIn {
-				add(r.Chapter, fmt.Sprintf("%s-%s关系变化", r.CharacterA, r.CharacterB))
+				add(r.Chapter, fmt.Sprintf("Relationship change between %s and %s", r.CharacterA, r.CharacterB))
 			}
 		}
 	}
@@ -719,7 +719,7 @@ func (t *ContextTool) selectStoryThreads(state contextBuildState) []domain.Recal
 			Kind:    "story_thread",
 			Key:     entry.ID,
 			Chapter: entry.PlantedAt,
-			Reason:  "当前章可能需要承接既有伏笔",
+			Reason:  "Current chapter may need to follow up on an existing foreshadowing thread",
 			Summary: fmt.Sprintf("Foreshadowing %s planted in chapter %d: %s", entry.ID, entry.PlantedAt, utils.TruncateRunes(entry.Description, 30)),
 		})
 		if len(items) >= maxThreads {
@@ -734,7 +734,7 @@ func (t *ContextTool) selectStoryThreads(state contextBuildState) []domain.Recal
 			Kind:    "story_thread",
 			Key:     entry.ID,
 			Chapter: entry.PlantedAt,
-			Reason:  "伏笔久挂未回收，注意适时推进或回收",
+			Reason:  "Foreshadowing has been open for a long time; consider advancing or resolving it",
 			Summary: fmt.Sprintf("Foreshadowing %s planted in chapter %d, unresolved for %d chapters: %s", entry.ID, entry.PlantedAt, state.chapter-entry.PlantedAt, utils.TruncateRunes(entry.Description, 30)),
 		})
 		if len(items) >= maxThreads {
@@ -789,8 +789,8 @@ func (t *ContextTool) selectReviewLessons(chapter int, reads *contextReads) []do
 				Kind:    "review_lesson",
 				Key:     fmt.Sprintf("review-%d-contract-%d", review.Chapter, i),
 				Chapter: review.Chapter,
-				Reason:  "最近审阅指出 contract 漏项",
-				Summary: fmt.Sprintf("第%d章 contract 漏项：%s", review.Chapter, miss),
+				Reason:  "Recent review flagged a contract miss",
+				Summary: fmt.Sprintf("Chapter %d contract miss: %s", review.Chapter, miss),
 			})
 			if len(items) >= 3 {
 				return true
@@ -803,7 +803,7 @@ func (t *ContextTool) selectReviewLessons(chapter int, reads *contextReads) []do
 					Kind:    "review_lesson",
 					Key:     fmt.Sprintf("review-%d-issue-%d", review.Chapter, i),
 					Chapter: review.Chapter,
-					Reason:  "最近审阅指出需要避免重复问题",
+					Reason:  "Recent review flagged an issue to avoid repeating",
 					Summary: fmt.Sprintf("Chapter %d review reminder: %s", review.Chapter, utils.TruncateRunes(issue.Description, 36)),
 				})
 			}

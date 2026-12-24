@@ -121,7 +121,7 @@ func Run(ctx context.Context, deps Deps, opts Options) (*Result, error) {
 	for _, ch := range chapters {
 		summary, err := deps.Store.Summaries.LoadSummary(ch)
 		if err != nil {
-			return nil, fmt.Errorf("读取第 %d 章摘要失败：%w", ch, err)
+			return nil, fmt.Errorf("failed to read chapter %d summary: %w", ch, err)
 		}
 		if summary != nil && strings.TrimSpace(summary.Title) != "" {
 			titleIdx[ch] = summary.Title

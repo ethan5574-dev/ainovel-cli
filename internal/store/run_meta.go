@@ -97,10 +97,10 @@ func validateAdvanceControl(meta domain.RunMeta) error {
 		return &domain.UnsupportedAdvanceModeError{Mode: meta.AdvanceMode}
 	}
 	if meta.AdvancePermitChapter < 0 {
-		return fmt.Errorf("章节许可不能为负数: %d", meta.AdvancePermitChapter)
+		return fmt.Errorf("chapter permit cannot be negative: %d", meta.AdvancePermitChapter)
 	}
 	if meta.AdvanceMode == domain.ChapterAdvanceAuto && meta.AdvancePermitChapter != 0 {
-		return fmt.Errorf("auto 模式不能保留章节许可: %d", meta.AdvancePermitChapter)
+		return fmt.Errorf("auto mode cannot retain a chapter permit: %d", meta.AdvancePermitChapter)
 	}
 	if meta.AdvanceHold != nil {
 		if err := meta.AdvanceHold.Validate(); err != nil {
@@ -168,7 +168,7 @@ func (s *RunMetaStore) SetAdvanceMode(mode domain.ChapterAdvanceMode) error {
 			return err
 		}
 		if meta == nil {
-			return fmt.Errorf("run meta 未初始化")
+			return fmt.Errorf("run meta is not initialized")
 		}
 		meta.AdvanceMode = mode
 		if mode == domain.ChapterAdvanceAuto {
@@ -181,7 +181,7 @@ func (s *RunMetaStore) SetAdvanceMode(mode domain.ChapterAdvanceMode) error {
 // GrantAdvancePermit 为 review 模式持久化一个精确章节许可。
 func (s *RunMetaStore) GrantAdvancePermit(chapter int) error {
 	if chapter <= 0 {
-		return fmt.Errorf("章节许可必须大于 0: %d", chapter)
+		return fmt.Errorf("chapter permit must be greater than 0: %d", chapter)
 	}
 	return s.io.WithWriteLock(func() error {
 		meta, err := s.loadUnlocked()
@@ -189,16 +189,16 @@ func (s *RunMetaStore) GrantAdvancePermit(chapter int) error {
 			return err
 		}
 		if meta == nil {
-			return fmt.Errorf("run meta 未初始化")
+			return fmt.Errorf("run meta is not initialized")
 		}
 		if meta.AdvanceMode != domain.ChapterAdvanceReview {
-			return fmt.Errorf("仅逐章验收模式可授权下一章（当前 %s）", meta.AdvanceMode)
+			return fmt.Errorf("only chapter review mode can authorize the next chapter (current: %s)", meta.AdvanceMode)
 		}
 		if meta.AdvancePermitChapter == chapter {
 			return nil
 		}
 		if meta.AdvancePermitChapter != 0 {
-			return fmt.Errorf("已有第 %d 章许可，拒绝覆盖为第 %d 章", meta.AdvancePermitChapter, chapter)
+			return fmt.Errorf("permit already exists for chapter %d; refusing to overwrite with chapter %d", meta.AdvancePermitChapter, chapter)
 		}
 		meta.AdvancePermitChapter = chapter
 		return s.saveUnlocked(*meta)
@@ -216,7 +216,7 @@ func (s *RunMetaStore) ClearAdvancePermit(chapter int) error {
 			return nil
 		}
 		if meta.AdvancePermitChapter != chapter {
-			return fmt.Errorf("章节许可已变化：期望第 %d 章，实际第 %d 章", chapter, meta.AdvancePermitChapter)
+			return fmt.Errorf("chapter permit changed: expected chapter %d, got chapter %d", chapter, meta.AdvancePermitChapter)
 		}
 		meta.AdvancePermitChapter = 0
 		return s.saveUnlocked(*meta)
@@ -234,13 +234,13 @@ func (s *RunMetaStore) SetAdvanceHold(hold domain.AdvanceHold) error {
 			return err
 		}
 		if meta == nil {
-			return fmt.Errorf("run meta 未初始化")
+			return fmt.Errorf("run meta is not initialized")
 		}
 		if meta.AdvanceHold != nil {
 			if *meta.AdvanceHold == hold {
 				return nil
 			}
-			return fmt.Errorf("已有一次性暂停意图（%s：%s），拒绝覆盖", meta.AdvanceHold.After, meta.AdvanceHold.Reason)
+			return fmt.Errorf("a one-time pause hold already exists (%s: %s); refusing to overwrite", meta.AdvanceHold.After, meta.AdvanceHold.Reason)
 		}
 		meta.AdvanceHold = &hold
 		return s.saveUnlocked(*meta)
@@ -258,7 +258,7 @@ func (s *RunMetaStore) ClearAdvanceHold(expected domain.AdvanceHold) error {
 			return nil
 		}
 		if *meta.AdvanceHold != expected {
-			return fmt.Errorf("一次性暂停意图已变化，拒绝误清")
+			return fmt.Errorf("one-time pause hold changed; refusing to clear")
 		}
 		meta.AdvanceHold = nil
 		return s.saveUnlocked(*meta)

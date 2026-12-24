@@ -137,8 +137,8 @@ func NewChapterMemoryPolicy(progress *Progress, profile ContextProfile, currentO
 		SummaryWindow:       profile.SummaryWindow,
 		TimelineWindow:      profile.TimelineWindow,
 		LayeredSummaries:    profile.Layered,
-		WorkingRefresh:      "每次按章节加载时刷新",
-		EpisodicRefresh:     "随章节提交、评审和长篇状态变更刷新",
+		WorkingRefresh:      "Refreshed on each chapter context load",
+		EpisodicRefresh:     "Refreshed on chapter commit, review, and long-form state changes",
 		PreviousTailChars:   800,
 		ChapterPlanEnabled:  true,
 		CurrentOutlineBound: currentOutlineBound,
@@ -176,10 +176,10 @@ func NewChapterMemoryPolicy(progress *Progress, profile ContextProfile, currentO
 func NewArchitectMemoryPolicy() MemoryPolicy {
 	return MemoryPolicy{
 		Mode:               "architect",
-		PlanningRefresh:    "卷弧结构、指南针或摘要更新时刷新",
-		FoundationRefresh:  "角色、伏笔、设定变更时刷新",
-		PlanningFocus:      "分层大纲、指南针、卷摘要",
-		FoundationFocus:    "角色设定、角色快照、伏笔台账",
+		PlanningRefresh:    "Refreshed when volume/arc structure, compass, or summaries change",
+		FoundationRefresh:  "Refreshed when characters, foreshadowing, or world rules change",
+		PlanningFocus:      "Layered outline, compass, volume summaries",
+		FoundationFocus:    "Character profiles, character snapshots, foreshadowing ledger",
 		HandoffPreferred:   true,
 		ChapterPlanEnabled: false,
 		ReadOnlyThreshold:  4,
@@ -222,7 +222,7 @@ type UnsupportedAdvanceModeError struct {
 }
 
 func (e *UnsupportedAdvanceModeError) Error() string {
-	return fmt.Sprintf("不支持的章节推进模式 %q，请使用创建该项目的新版 ainovel", e.Mode)
+	return fmt.Sprintf("unsupported chapter advance mode %q; use the newer ainovel version that created this project", e.Mode)
 }
 
 // AdvanceHoldAfter 是一次性暂停的确定性触发条件。

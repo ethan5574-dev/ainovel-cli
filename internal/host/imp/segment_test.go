@@ -183,8 +183,8 @@ func TestResolveSegmentationReordersAndDedups(t *testing.T) {
 	if seg.Chapters[2].Title != "第二章 云涌" {
 		t.Fatalf("同字节重复应保留先出现者：%+v", seg.Chapters[2])
 	}
-	if len(seg.Notes) != 1 || !strings.Contains(seg.Notes[0], "重合") {
-		t.Fatalf("重复边界应记入 Notes：%v", seg.Notes)
+	if len(seg.Notes) != 1 || !strings.Contains(seg.Notes[0], "overlap") {
+		t.Fatalf("overlapping boundary should be recorded in Notes: %v", seg.Notes)
 	}
 }
 
@@ -207,8 +207,8 @@ func TestResolveSegmentationAbsorbsLeadingText(t *testing.T) {
 	if len(seg.Chapters) != 2 || seg.Chapters[0].Start == 0 {
 		t.Fatalf("章节不应吞掉头部文本：%+v", seg.Chapters)
 	}
-	if len(seg.Notes) != 1 || !strings.Contains(seg.Notes[0], "未被模型归属") {
-		t.Fatalf("应记录人工核对说明：%v", seg.Notes)
+	if len(seg.Notes) != 1 || !strings.Contains(seg.Notes[0], "not assigned by the model") {
+		t.Fatalf("should record manual review note: %v", seg.Notes)
 	}
 }
 
@@ -228,8 +228,8 @@ func TestResolveSegmentationNotesDuplicateTitles(t *testing.T) {
 	if len(seg.Chapters) != 2 {
 		t.Fatalf("应得 2 章，得 %d", len(seg.Chapters))
 	}
-	if len(seg.Notes) != 1 || !strings.Contains(seg.Notes[0], "标题相同") {
-		t.Fatalf("应记一条同名核对说明：%v", seg.Notes)
+	if len(seg.Notes) != 1 || !strings.Contains(seg.Notes[0], "share the same title") {
+		t.Fatalf("should record one duplicate-title review note: %v", seg.Notes)
 	}
 }
 
@@ -444,7 +444,7 @@ func TestSegmentClipsContextBoundaries(t *testing.T) {
 	// 裁剪说明走普通进度回显（例行坐标纪律，非警示——warn 色会让用户误以为出错）。
 	var clipNotes int
 	prof := callProfile{progress: func(_, _ int, s string) {
-		if strings.Contains(s, "裁掉") {
+		if strings.Contains(s, "Trimmed") {
 			clipNotes++
 		}
 	}}

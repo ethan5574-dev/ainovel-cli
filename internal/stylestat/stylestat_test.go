@@ -1,12 +1,17 @@
 package stylestat
 
 import (
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
+	"unicode"
+
+	"github.com/voocel/ainovel-cli/internal/rules"
 )
 
 func chapterWith(body string) string {
-	return "# 标题\n" + body
+	return "# Chương 1\n" + body
 }
 
 func TestComputeBelowMinChapters(t *testing.T) {
@@ -17,7 +22,7 @@ func TestComputeBelowMinChapters(t *testing.T) {
 }
 
 func TestComputePatterns(t *testing.T) {
-	body := "他不是愤怒，而是恐惧。沉默了几息。像一盏灯。她眼中闪过慌乱，心头一紧。他觉得这是一种说不出的寒意。\n正文。\n"
+	body := "Cô không phải tức giận mà thất vọng. Cả phòng im lặng. Một nhịp trôi qua. Như thể anh đã biết trước. Cô cảm thấy lạnh. Anh gật đầu.\nNội dung.\n"
 	chapters := make([]string, 6)
 	for i := range chapters {
 		chapters[i] = chapterWith(body)
@@ -27,17 +32,15 @@ func TestComputePatterns(t *testing.T) {
 		t.Fatal("expected stats")
 	}
 	want := map[string]int{
-		"矫正句『不是…(而)是…』":        6,
-		"计时量词『X息/X瞬』":          6,
-		"明喻『像一/仿佛/如同/宛如』":      6,
-		"沉默节拍『沉默了/没有说话/没有回头』":  6,
-		"神态模板『眼中闪过/嘴角勾起/咬了咬唇』": 6,
-		"躯体反应『心头一紧/身子一颤/倒吸凉气』": 6,
-		"思维标记『心想/意识到/感到/觉得』":   6,
-		"抽象套话『一种说不出的/的意义在于』":   6,
+		"not_x_but_y":    6,
+		"beat_pause":     6,
+		"silence_beat":   6,
+		"simile_hedge":   6,
+		"thought_filter": 6,
+		"gesture_tic":    6,
 	}
 	for _, p := range s.Patterns {
-		if w, ok := want[p.Name]; ok && p.Total != w {
+		if w, ok := want[p.Name]; !ok || p.Total != w {
 			t.Errorf("%s total: got %d want %d", p.Name, p.Total, w)
 		}
 		if p.PerChapter != 1.0 {
@@ -49,63 +52,133 @@ func TestComputePatterns(t *testing.T) {
 	}
 }
 
-func TestComputeTopPhrasesWithStopwords(t *testing.T) {
-	// 「青云山巅」高频出现；「陆九渊」是角色名应被过滤
-	line := "众人望向青云山巅，陆九渊负手而立。\n"
+func TestCountNotXButYBoundaryRetry(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want int
+	}{
+		{"vi ma inside mau before real ma", "không phải màu đỏ mà là màu xanh", 1},
+		{"en but inside butter before real but", "not butter but oil", 1},
+		{"en but inside button with comma before real but", "not a button, but a switch", 1},
+		{"vi does not cross period", "không phải là mơ. mà thật", 0},
+		{"en does not cross period", "not a dream. but real", 0},
+		{"vi ma inside mau only", "không phải màu đỏ", 0},
+		{"multiple matches in sequence", "không phải màu đỏ mà xanh; not butter but oil.", 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := countNotXButY(normalizeForMatch(tc.text))
+			if got != tc.want {
+				t.Fatalf("countNotXButY(%q) = %d, want %d", tc.text, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestComputeAndTrackerCurlyApostrophe(t *testing.T) {
+	chapters := make([]string, 5)
+	for i := range chapters {
+		chapters[i] = chapterWith("He didn\u2019t answer.")
+	}
+	got := Compute(Input{Chapters: chapters})
+	if got == nil {
+		t.Fatal("expected stats")
+	}
+	found := false
+	for _, p := range got.Patterns {
+		if p.Name == "silence_beat" {
+			found = true
+			if p.Total != 5 {
+				t.Fatalf("silence_beat total = %d, want 5", p.Total)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected silence_beat pattern for curly apostrophe, got %+v", got.Patterns)
+	}
+	tr := NewTracker()
+	for i, ch := range chapters {
+		tr.Upsert(i+1, ch)
+	}
+	fromTr := tr.Snapshot(nil, nil)
+	if !reflect.DeepEqual(fromTr, got) {
+		t.Fatalf("tracker mismatch: tracker=%+v compute=%+v", fromTr, got)
+	}
+}
+
+func TestComputeTopPhrasesFilteringAndOrder(t *testing.T) {
 	chapters := make([]string, 10)
 	for i := range chapters {
-		chapters[i] = chapterWith(strings.Repeat(line, 3))
+		body := "Cô mở sổ tay ghi chép. Nhật Lệ nhìn qua bàn.\n"
+		if i < 6 {
+			body += "Cô ngồi thẳng lên rất nhanh.\n"
+		}
+		if i < 4 {
+			body += strings.Repeat("Cô cầm chiếc đèn pin cũ. ", 5) + "\n"
+		}
+		body += "Cô ghi số 123 và hai ba mét.\n"
+		chapters[i] = chapterWith(body)
 	}
-	s := Compute(Input{Chapters: chapters, Stopwords: []string{"陆九渊"}})
+	s := Compute(Input{Chapters: chapters, Stopwords: []string{"Nguyễn Nhật Lệ", "Nhật Lệ"}})
 	if s == nil {
 		t.Fatal("expected stats")
 	}
-	var hasMountain, hasName bool
+	foundNotebook := false
 	for _, p := range s.TopPhrases {
-		if strings.Contains(p.Text, "青云山") {
-			hasMountain = true
+		if strings.Contains(p.Text, "mở sổ tay") {
+			foundNotebook = true
+			if p.Chapters != 10 {
+				t.Errorf("mở sổ tay chapters=%d, want 10", p.Chapters)
+			}
 		}
-		if strings.Contains(p.Text, "九渊") || strings.Contains(p.Text, "陆九") {
-			hasName = true
+		if strings.Contains(p.Text, "nhật lệ") {
+			t.Errorf("character name leaked into top phrases: %+v", p)
+		}
+		for _, r := range p.Text {
+			if unicode.IsDigit(r) {
+				t.Errorf("digit leaked into top phrases: %+v", p)
+			}
 		}
 	}
-	if !hasMountain {
-		t.Errorf("expected 青云山 phrase mined, got %+v", s.TopPhrases)
+	if !foundNotebook {
+		t.Fatalf("expected mở sổ tay in top phrases, got %+v", s.TopPhrases)
 	}
-	if hasName {
-		t.Errorf("character name should be filtered, got %+v", s.TopPhrases)
+	// Verify descending sort by Chapters then Count.
+	for i := 1; i < len(s.TopPhrases); i++ {
+		prev, cur := s.TopPhrases[i-1], s.TopPhrases[i]
+		if cur.Chapters > prev.Chapters || (cur.Chapters == prev.Chapters && cur.Count > prev.Count) {
+			t.Fatalf("top phrases not sorted by chapters desc then count desc: %+v", s.TopPhrases)
+		}
 	}
 }
 
 func TestComputeRepeatedSentences(t *testing.T) {
-	motto := "此生未能远行，望你替我看看远方的山海。"
+	motto := "Tấm bản đồ gốc không bao giờ nói dối về ranh giới cũ."
 	chapters := make([]string, 6)
 	for i := range chapters {
-		body := "平常正文，没有什么重复。\n"
+		body := fmt.Sprintf("Ngày thứ %d bình thường ở văn phòng.\n", i)
 		if i%2 == 0 {
 			body += motto + "\n"
 		}
 		chapters[i] = chapterWith(body)
 	}
 	s := Compute(Input{Chapters: chapters})
-	if s == nil {
-		t.Fatal("expected stats")
-	}
-	if len(s.RepeatedSentences) == 0 {
-		t.Fatalf("expected repeated sentence, got none")
+	if s == nil || len(s.RepeatedSentences) == 0 {
+		t.Fatalf("expected repeated sentence, got %+v", s)
 	}
 	got := s.RepeatedSentences[0]
 	if got.Chapters != 3 || got.Count != 3 {
 		t.Errorf("repeated sentence: %+v", got)
 	}
-	if !strings.HasPrefix(got.Text, "此生未能远行") {
-		t.Errorf("text: %q", got.Text)
+	if !strings.HasPrefix(got.Text, "tấm bản đồ gốc") {
+		t.Errorf("unexpected normalized sentence: %q", got.Text)
 	}
 }
 
 func TestComputeEndingAndOpening(t *testing.T) {
-	short := chapterWith("一整夜没有睡。\n正文很长很长很长。\n他走了。")
-	long := chapterWith("白天的事。\n正文。\n这是一个非常非常非常长的结尾句子，远远超过三十个字符的阈值长度，用来测试中位数。")
+	short := chapterWith("Sáng sớm trời đầy mây.\nNội dung giữa.\nCô đóng cửa lại.")
+	long := chapterWith("Buổi chiều yên ắng.\nNội dung giữa.\nĐây là một câu kết thúc rất dài có nhiều hơn mười hai từ để kiểm tra ngưỡng trung vị.")
 	chapters := []string{short, short, short, long, long}
 	s := Compute(Input{Chapters: chapters})
 	if s == nil {
@@ -113,6 +186,9 @@ func TestComputeEndingAndOpening(t *testing.T) {
 	}
 	if s.Ending.ShortRatio != 0.6 {
 		t.Errorf("short_ratio: got %v want 0.6", s.Ending.ShortRatio)
+	}
+	if s.Ending.MedianWords != 4 {
+		t.Errorf("median_words: got %d want 4", s.Ending.MedianWords)
 	}
 	if s.OpeningTimeRate != 0.6 {
 		t.Errorf("opening_time_rate: got %v want 0.6", s.OpeningTimeRate)
@@ -122,27 +198,78 @@ func TestComputeEndingAndOpening(t *testing.T) {
 func TestComputeTitleFormats(t *testing.T) {
 	chapters := make([]string, 5)
 	for i := range chapters {
-		chapters[i] = chapterWith("正文。")
+		chapters[i] = chapterWith("Nội dung.")
 	}
-	// 混用 → 上报
-	s := Compute(Input{Chapters: chapters, Titles: []string{"第一章 风起", "云涌", "第3章 雷动"}})
+	s := Compute(Input{Chapters: chapters, Titles: []string{"Chương 1: Gió nổi", "Mây tụ", "Chapter 3 Storm"}})
 	if s.TitleFormats == nil || s.TitleFormats.WithPrefix != 2 || s.TitleFormats.WithoutPrefix != 1 {
 		t.Errorf("title formats: %+v", s.TitleFormats)
 	}
-	// 统一 → 不上报
-	s = Compute(Input{Chapters: chapters, Titles: []string{"风起", "云涌"}})
+	s = Compute(Input{Chapters: chapters, Titles: []string{"Gió nổi", "Mây tụ"}})
 	if s.TitleFormats != nil {
 		t.Errorf("uniform titles should not report: %+v", s.TitleFormats)
 	}
 }
 
 func TestComputeTitleFormatsAcceptsCanonicalHeading(t *testing.T) {
-	titles := []string{"# 第 1 章 风起", "# 风起", "第 3 章 风起", "风起", "### 第两百章 风起", "# 风起"}
+	titles := []string{"# 第 1 章 风起", "# 风起", "Chương 3 Gió", "Mây tụ", "### Chapter 5 Storm", "# 风起"}
 	got := titleFormats(titles)
 	if got == nil || got.WithPrefix != 3 || got.WithoutPrefix != 3 {
-		t.Fatalf("应按正文章号统计，兼容系统生成的空格和 Markdown 标题: %+v", got)
+		t.Fatalf("expected 3 with prefix / 3 without prefix: %+v", got)
 	}
-	if got := titleFormats([]string{"# 第 1 章 风起", "第2章 云涌", "## 第 三 章 雷动"}); got != nil {
-		t.Fatalf("空格与 Markdown 层级不同不应误报有无章号混用: %+v", got)
+	if got := titleFormats([]string{"# Chương 1 Gió", "Chapter 2 Mây", "## 第 三 章 雷动"}); got != nil {
+		t.Fatalf("all prefixed titles should not report mixed: %+v", got)
+	}
+}
+
+// TestSyntheticVietnameseNovelStats uses short self-written samples (no user prose) and checks
+// that gesture tics surface, no Han fragments are reported, and Tracker equals Compute.
+func TestSyntheticVietnameseNovelStats(t *testing.T) {
+	samples := []string{
+		"Mưa đã tạnh. Cô mở sổ tay, ngồi thẳng lên và đặt ngón tay lên mặt bàn.",
+		"Sáng hôm sau, cô lại mở sổ tay rồi ngồi thẳng lên, ngón tay lên tờ giấy.",
+		"Anh gật đầu. Cô mở sổ tay, ngồi thẳng lên, chỉ ngón tay lên bản vẽ.",
+	}
+	var chapters, titles []string
+	for i := 0; i < 12; i++ {
+		body := samples[i%len(samples)] + fmt.Sprintf(" Việc thứ %d kết thúc.", i)
+		for _, line := range samples {
+			body += "\n" + line
+		}
+		chapters = append(chapters, "# Chương "+fmt.Sprint(i+1)+": Gió\n\n"+body)
+		titles = append(titles, "Chương "+fmt.Sprint(i+1)+": Gió")
+	}
+	for _, text := range chapters {
+		for _, v := range rules.Lint(text) {
+			if v.Rule == "non_cjk_fragments" || v.Rule == "han_fragments" {
+				t.Fatalf("unexpected fragment lint: %+v", v)
+			}
+		}
+	}
+	got := Compute(Input{Chapters: chapters, Titles: titles})
+	if got == nil {
+		t.Fatal("expected stats")
+	}
+	tracker := NewTracker()
+	for i, text := range chapters {
+		tracker.Upsert(i+1, text)
+	}
+	if fromTracker := tracker.Snapshot(titles, nil); !reflect.DeepEqual(fromTracker, got) {
+		t.Fatalf("tracker mismatch:\ntracker=%+v\ncompute=%+v", fromTracker, got)
+	}
+	for _, wanted := range []string{"mở sổ tay", "ngồi thẳng lên", "ngón tay lên"} {
+		found := false
+		for _, p := range got.TopPhrases {
+			if strings.Contains(p.Text, wanted) {
+				found = true
+			}
+			for _, r := range p.Text {
+				if unicode.IsDigit(r) {
+					t.Fatalf("digit leaked in phrase: %+v", p)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("expected phrase %q in %+v", wanted, got.TopPhrases)
+		}
 	}
 }

@@ -86,12 +86,80 @@ func TestBuildSnapshot_DegradedPropagates(t *testing.T) {
 	}
 }
 
-func TestSystemDefaults_MatchesLegacyDefaultMD(t *testing.T) {
+func TestSystemDefaults_CombinedViEnBaseline(t *testing.T) {
 	d := SystemDefaults().Structured
-	if len(d.ForbiddenPhrases) != 4 {
-		t.Fatalf("默认禁语应为 4 条，得到 %d", len(d.ForbiddenPhrases))
+	if len(d.ForbiddenPhrases) != 10 {
+		t.Fatalf("expected 10 default forbidden phrases, got %d: %+v", len(d.ForbiddenPhrases), d.ForbiddenPhrases)
 	}
-	if len(d.FatigueWords) != 16 {
-		t.Fatalf("默认疲劳词应为 16 条，得到 %d", len(d.FatigueWords))
+	if len(d.FatigueWords) != 29 {
+		t.Fatalf("expected 29 default fatigue words, got %d: %+v", len(d.FatigueWords), d.FatigueWords)
+	}
+}
+
+func TestMigrateSnapshot_V2ToV3PreservesUserRulesAndIsIdempotent(t *testing.T) {
+	snap := Snapshot{
+		Version: 2,
+		Status:  StatusReady,
+		Structured: Structured{
+			Genre:            "trinh thám",
+			ForbiddenChars:   []string{"—"},
+			ForbiddenPhrases: []string{"某种程度上", "值得注意的是", "tự thêm cấm"},
+			FatigueWords: map[string]int{
+				"不禁":     1, // legacy default -> drop
+				"仿佛":     5, // user overridden legacy limit (was 2) -> keep
+				"chợt":   5, // user override on new default (default is 2) -> keep
+				"cụm lạ": 3, // user added -> keep
+			},
+		},
+		Preferences: "Custom user preferences",
+		Sources:     []string{"system_defaults", "startup_prompt"},
+	}
+
+	if !MigrateSnapshot(&snap) {
+		t.Fatal("expected v2 snapshot to migrate")
+	}
+	if snap.Version != SnapshotVersion {
+		t.Fatalf("version=%d, want %d", snap.Version, SnapshotVersion)
+	}
+	if snap.Structured.Genre != "trinh thám" || snap.Preferences != "Custom user preferences" {
+		t.Fatalf("genre/preferences lost: %+v", snap)
+	}
+	if len(snap.Structured.ForbiddenChars) != 1 || snap.Structured.ForbiddenChars[0] != "—" {
+		t.Fatalf("forbidden_chars lost: %+v", snap.Structured.ForbiddenChars)
+	}
+	hasUserPhrase, hasLegacyPhrase, hasNewDefault := false, false, false
+	for _, p := range snap.Structured.ForbiddenPhrases {
+		if p == "tự thêm cấm" {
+			hasUserPhrase = true
+		}
+		if p == "值得注意的是" || p == "某种程度上" {
+			hasLegacyPhrase = true
+		}
+		if p == "không thể phủ nhận rằng" {
+			hasNewDefault = true
+		}
+	}
+	if !hasUserPhrase || hasLegacyPhrase || !hasNewDefault {
+		t.Fatalf("unexpected forbidden_phrases after migration: %+v", snap.Structured.ForbiddenPhrases)
+	}
+	if _, exists := snap.Structured.FatigueWords["不禁"]; exists {
+		t.Fatal("unchanged legacy default 不禁 should have been removed")
+	}
+	if snap.Structured.FatigueWords["仿佛"] != 5 {
+		t.Fatalf("user-overridden 仿佛 should stay 5, got %d", snap.Structured.FatigueWords["仿佛"])
+	}
+	if snap.Structured.FatigueWords["chợt"] != 5 {
+		t.Fatalf("user-overridden chợt should stay 5, got %d", snap.Structured.FatigueWords["chợt"])
+	}
+	if snap.Structured.FatigueWords["cụm lạ"] != 3 {
+		t.Fatalf("user-added cụm lạ should stay 3, got %d", snap.Structured.FatigueWords["cụm lạ"])
+	}
+	if snap.Structured.FatigueWords["bất giác"] != 1 {
+		t.Fatalf("new default bất giác should be added with limit 1, got %d", snap.Structured.FatigueWords["bất giác"])
+	}
+
+	// Second call must be a no-op.
+	if MigrateSnapshot(&snap) {
+		t.Fatal("expected second MigrateSnapshot call to return false")
 	}
 }

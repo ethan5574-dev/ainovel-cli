@@ -401,7 +401,7 @@ func renderCacheSidebar(snap host.UISnapshot, width int) string {
 		warn := lipgloss.NewStyle().Foreground(colorError).Bold(true).
 			Render(fmt.Sprintf("⚠ Upstream returned no usage (%d calls)", snap.MissingAssistantUsage))
 		hint := lipgloss.NewStyle().Foreground(colorDim).Italic(true).
-			Render(truncate("检查 provider stream_options.include_usage", max(8, width-2)))
+			Render(truncate("Check provider stream_options.include_usage", max(8, width-2)))
 		return warn + "\n" + hint + "\n"
 	}
 

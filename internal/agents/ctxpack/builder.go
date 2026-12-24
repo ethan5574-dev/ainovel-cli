@@ -33,7 +33,7 @@ type writerStoreSummaryState struct {
 
 func (s *writerStoreSummaryState) warn(scope string, err error) {
 	if s != nil && err != nil {
-		s.warnings = append(s.warnings, fmt.Sprintf("%s 读取失败: %v", scope, err))
+		s.warnings = append(s.warnings, fmt.Sprintf("%s failed to load: %v", scope, err))
 	}
 }
 
@@ -415,7 +415,7 @@ func appendJSONSection(parts *[]string, heading string, data any, remaining *int
 			return true
 		}
 		text = truncateJSONToTokens(b, *remaining-20)
-		*parts = append(*parts, fmt.Sprintf("## %s\n%s [已截断]", heading, text))
+		*parts = append(*parts, fmt.Sprintf("## %s\n%s [truncated]", heading, text))
 		*remaining = 0
 		return true
 	}

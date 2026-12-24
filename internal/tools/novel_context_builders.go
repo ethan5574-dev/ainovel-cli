@@ -497,7 +497,7 @@ func (t *ContextTool) buildChapterWorkingMemory(envelope *chapterContextEnvelope
 		if volumes, err := t.store.Outline.LoadLayeredOutline(); err == nil {
 			if fv := domain.FinaleVolume(volumes); fv > 0 {
 				if b := state.boundary; b != nil && b.Volume == fv {
-					envelope.Working["finale"] = "本卷为全书收官卷：不再新开长线或埋新伏笔，优先回收既有伏笔、收拢关系线，按大纲把故事推向终局。"
+					envelope.Working["finale"] = "This is the final volume of the book: do not open new long-running threads or plant new foreshadowing; prioritize resolving existing foreshadowing and relationship arcs, and drive the story to its ending per the outline."
 				}
 			}
 		} else {

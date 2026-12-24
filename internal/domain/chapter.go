@@ -34,12 +34,13 @@ func WordCount(content string) int {
 	return utf8.RuneCountInString(content)
 }
 
-// chapterHeadingRe 匹配以「第 N 章」开头的标题行，可带 Markdown 井号。
-var chapterHeadingRe = regexp.MustCompile(`^(#{1,6}\s*)?第\s*[0-9零〇一二三四五六七八九十百千两]+\s*章`)
+// chapterHeadingRe matches chapter heading lines starting with Chapter N, Chương N, or legacy 第 N 章 (optional Markdown hashes).
+// han-whitelist: detect legacy Chinese chapter headings
+var chapterHeadingRe = regexp.MustCompile(`(?i)^(#{1,6}\s*)?(?:chapter\s+\d+|chương\s+\d+|第\s*[0-9零〇一二三四五六七八九十百千两]+\s*章)`)
 
-// ChapterBody 去掉正文开头的章节标题行。writer 写进正文的标题格式不一（「第 N 章 标题」、
-// 「第N章《标题》」「# 标题」或只有标题），章号与标题以提交的 title 为准由系统统一生成。
-// 首行是「第 N 章…」（可带 #），或去掉 # 与书名号后恰是本章标题时才剥掉；其他首行（如 # 序章）属正文。
+// ChapterBody strips a leading chapter heading line from content.
+// Writers emit inconsistent heading formats ("Chapter N Title", "第N章《Title》", "# Title", or bare title);
+// canonical chapter numbering and title are formatted by ChapterText.
 func ChapterBody(content, title string) string {
 	content = strings.TrimLeft(content, "\r\n")
 	first, rest, _ := strings.Cut(content, "\n")
@@ -51,7 +52,14 @@ func ChapterBody(content, title string) string {
 	return strings.TrimLeft(rest, "\r\n")
 }
 
-// ChapterText 是终稿的统一格式：「# 第 N 章 标题」加去掉原标题行的正文。
+// ChapterText formats the canonical final chapter text: "# Chương N: Title" for Vietnamese prose,
+// "# Chapter N: Title" otherwise, followed by the stripped body. Language comes from the body itself.
 func ChapterText(chapter int, title, content string) string {
-	return fmt.Sprintf("# 第 %d 章 %s\n\n%s", chapter, strings.TrimSpace(title), ChapterBody(content, title))
+	body := ChapterBody(content, title)
+	sample := body
+	if strings.TrimSpace(sample) == "" {
+		sample = title
+	}
+	lang := DetectContentLanguage(sample)
+	return fmt.Sprintf("# %s\n\n%s", ChapterLabel(lang, chapter, title), body)
 }

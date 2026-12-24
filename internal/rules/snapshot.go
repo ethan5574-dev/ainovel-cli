@@ -32,11 +32,10 @@ const (
 	StatusDegraded Status = "degraded"
 )
 
-// SnapshotVersion 是当前快照 schema 版本，便于未来迁移。
-// v2：chapter_words 退出 structured（字数是语义软约束，走 preferences）。
-// v1 快照直接加载兼容：未知字段被反序列化忽略，下次叠加保存时自然收敛为 v2；
-// 刻意不做"版本不符即重建"——那会丢掉 AddRuntimeRule 运行中追加的不可再生规则。
-const SnapshotVersion = 2
+// SnapshotVersion tracks the user-rules snapshot schema version.
+// v2: chapter_words left structured (soft constraint via preferences).
+// v3: legacy Chinese system defaults migrated to combined VI+EN baseline (preserving user rules).
+const SnapshotVersion = 3
 
 // Candidate 是单个来源归一化后的候选结果。
 //
@@ -172,24 +171,107 @@ func cloneFatigue(m map[string]int) map[string]int {
 	return out
 }
 
-// SystemDefaults 是代码内置的机械基线（最低优先级来源），不走 LLM 归一化。
-//
-// 数值迁自旧 assets/rules/default.md 的 front matter。阈值依据一并保留：
-// 后段疲劳词（像一/沉默了/没有说话/X息）来自 196 章长跑产物实证——传统 AI 套话被前段
-// 表灭绝后，模型转而把这些"节拍词"用到章均 5-7 次，阈值放宽以容忍正常使用。
+// SystemDefaults returns the built-in mechanical baseline (lowest-priority source),
+// combining Vietnamese and English AI-tone phrases and fatigue words.
 func SystemDefaults() Candidate {
 	return Candidate{
 		Source: "system_defaults",
 		Structured: Structured{
-			// 定长固定串的 AI 套句；checker 字面子串匹配，带变量的模式（不是X而是Y）归语义层。
-			ForbiddenPhrases: []string{"某种程度上", "值得注意的是", "不知为何", "五味杂陈"},
+			ForbiddenPhrases: []string{
+				"không thể phủ nhận rằng",
+				"điều đáng chú ý là",
+				"ở một mức độ nào đó",
+				"khó tả thành lời",
+				"trăm mối ngổn ngang",
+				"ngũ vị tạp trần",
+				"it is worth noting",
+				"to some extent",
+				"a testament to",
+				"a mix of emotions",
+			},
 			FatigueWords: map[string]int{
-				"不禁": 1, "竟然": 1, "仿佛": 2, "此外": 1, "然而": 2,
-				"一丝": 2, "一抹": 2, "一缕": 2, "宛如": 1, "不由得": 1,
-				"像一": 3, "沉默了": 2, "没有说话": 2, "几息": 3, "一息": 3, "数息": 2,
+				// Vietnamese
+				"bất giác": 1, "không khỏi": 1, "bỗng nhiên": 1, "đột nhiên": 1,
+				"tựa như": 1, "một tia": 1, "thoáng qua": 1, "tuy nhiên": 1,
+				"ngoài ra": 1, "dường như": 2, "như thể": 2, "chợt": 2,
+				"lặng lẽ": 2, "thở dài": 2, "nhíu mày": 2, "mỉm cười": 2,
+				"một nhịp": 2, "cúi xuống": 2, "ngẩng lên": 2, "gật đầu": 2,
+				"ánh mắt": 3, "cảm thấy": 3, "im lặng": 3,
+				// English
+				"couldn't help but": 1, "suddenly": 2, "seemed to": 3,
+				"a flicker of": 1, "let out a breath": 1, "however": 2,
 			},
 		},
 	}
+}
+
+// han-whitelist: legacy v2 Chinese system defaults required for A5 snapshot migration
+var legacyForbiddenPhrasesV2 = map[string]struct{}{
+	"某种程度上": {},
+	"值得注意的是": {},
+	"不知为何":  {},
+	"五味杂陈":  {},
+}
+
+// han-whitelist: legacy v2 Chinese system defaults required for A5 snapshot migration
+var legacyFatigueWordsV2 = map[string]int{
+	"不禁": 1, "竟然": 1, "仿佛": 2, "此外": 1, "然而": 2,
+	"一丝": 2, "一抹": 2, "一缕": 2, "宛如": 1, "不由得": 1,
+	"像一": 3, "沉默了": 2, "没有说话": 2, "几息": 3, "一息": 3, "数息": 2,
+}
+
+// MigrateSnapshot upgrades a v<=2 snapshot to v3 by removing unchanged legacy v2
+// Chinese defaults and adding the new VI+EN defaults, while preserving all user-added
+// rules, custom overrides, and preferences. Returns true if the snapshot was modified.
+func MigrateSnapshot(snap *Snapshot) bool {
+	if snap == nil || snap.Version >= SnapshotVersion {
+		return false
+	}
+	defaults := SystemDefaults().Structured
+
+	// Forbidden phrases: drop legacy defaults, preserve user phrases, append missing new defaults.
+	seenPhrases := make(map[string]struct{}, len(snap.Structured.ForbiddenPhrases)+len(defaults.ForbiddenPhrases))
+	nextPhrases := make([]string, 0, len(snap.Structured.ForbiddenPhrases)+len(defaults.ForbiddenPhrases))
+	for _, p := range snap.Structured.ForbiddenPhrases {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			continue
+		}
+		if _, isLegacy := legacyForbiddenPhrasesV2[trimmed]; isLegacy {
+			continue
+		}
+		if _, exists := seenPhrases[trimmed]; exists {
+			continue
+		}
+		seenPhrases[trimmed] = struct{}{}
+		nextPhrases = append(nextPhrases, trimmed)
+	}
+	for _, p := range defaults.ForbiddenPhrases {
+		if _, exists := seenPhrases[p]; exists {
+			continue
+		}
+		seenPhrases[p] = struct{}{}
+		nextPhrases = append(nextPhrases, p)
+	}
+	snap.Structured.ForbiddenPhrases = nextPhrases
+
+	// Fatigue words: drop ONLY entries matching both legacy word and legacy limit.
+	nextFatigue := make(map[string]int, len(snap.Structured.FatigueWords)+len(defaults.FatigueWords))
+	for w, limit := range snap.Structured.FatigueWords {
+		if legacyLimit, isLegacy := legacyFatigueWordsV2[w]; isLegacy && limit == legacyLimit {
+			continue
+		}
+		nextFatigue[w] = limit
+	}
+	for w, limit := range defaults.FatigueWords {
+		if _, exists := nextFatigue[w]; !exists {
+			nextFatigue[w] = limit
+		}
+	}
+	snap.Structured.FatigueWords = nextFatigue
+
+	snap.Version = SnapshotVersion
+	return true
 }
 
 // sanitizeStructured 落实"空值/零值=字段缺失"：归一化器可能吐 genre:"" 这类占位

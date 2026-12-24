@@ -126,6 +126,23 @@ func TestSessionStoreContinuesAgentSequenceAcrossRestarts(t *testing.T) {
 	}
 }
 
+func TestExtractChapterSupportsEnglishVietnameseAndLegacyChinese(t *testing.T) {
+	cases := []struct {
+		task string
+		want string
+	}{
+		{"Write chapter 3", "ch03"},
+		{"Viết chương 12 tiếp theo", "ch12"},
+		{"写第 1 章", "ch01"},
+		{"Expand outline", ""},
+	}
+	for _, tc := range cases {
+		if got := extractChapter(tc.task); got != tc.want {
+			t.Errorf("extractChapter(%q) = %q, want %q", tc.task, got, tc.want)
+		}
+	}
+}
+
 func makeAssistantWithUsage() agentcore.Message {
 	return agentcore.Message{
 		Role:  agentcore.RoleAssistant,

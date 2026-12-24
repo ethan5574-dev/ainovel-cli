@@ -1,20 +1,18 @@
 package rules
 
 import (
-	"regexp"
 	"strings"
+	"unicode"
 )
 
-// Lint performs built-in product baseline checks: scanning the text for mechanical residue, independent of user rules, and is always executed during commit.
-// Shares the same contract as Check - only returns facts (Iron Rule #1), does not block flow, and is resolved by review/user.
-//
-// Current categories (all empirical defects from real long-running generation):
-//   - markdown_residue: bold markdown residues ** in body, # heading lines other than the first line (exposing symbols when exporting txt)
-//   - non_cjk_fragments: consecutive Latin letter fragments (model language mixing, e.g. "pattern" mixed directly in Chinese body)
+// Lint performs built-in mechanical residue checks independent of user rules.
+// Returns facts only (never blocks flow):
+//   - markdown_residue: bold "**" in body, or "#" heading lines after the first non-empty line
+//   - han_fragments: stray Han character runs mixed into non-CJK prose (< 30% of letters)
 func Lint(text string) []Violation {
 	var vs []Violation
 	vs = appendMarkdownResidue(vs, text)
-	vs = appendNonCJKFragments(vs, text)
+	vs = appendHanFragments(vs, text)
 	return vs
 }
 
@@ -34,7 +32,7 @@ func appendMarkdownResidue(vs []Violation, text string) []Violation {
 		if t == "" {
 			continue
 		}
-		// The first non-empty line's # heading is a valid format for chapter files (not hardcoded to line number, tolerates leading empty lines)
+		// The first non-empty line's # heading is valid for chapter files.
 		first := !seenContent
 		seenContent = true
 		if !first && strings.HasPrefix(t, "#") {
@@ -52,30 +50,55 @@ func appendMarkdownResidue(vs []Violation, text string) []Violation {
 	return vs
 }
 
-var latinFragmentRe = regexp.MustCompile(`[A-Za-z]{2,}`)
+const hanLeakRatioThreshold = 0.30
 
-// appendNonCJKFragments reports the total count of Latin letter fragments and deduplicated examples.
-// Legitimate English in modern genres (brand names / abbreviations) will also hit - warning-level fact, decided by review based on genre.
-func appendNonCJKFragments(vs []Violation, text string) []Violation {
-	matches := latinFragmentRe.FindAllString(text, -1)
-	if len(matches) == 0 {
+// appendHanFragments flags contiguous Han runs when Han letters make up strictly less
+// than 30% of total letters, avoiding false positives on Chinese or Japanese books.
+func appendHanFragments(vs []Violation, text string) []Violation {
+	totalLetters := 0
+	hanLetters := 0
+	var fragments []string
+	var cur strings.Builder
+
+	flush := func() {
+		if cur.Len() > 0 {
+			fragments = append(fragments, cur.String())
+			cur.Reset()
+		}
+	}
+
+	for _, r := range text {
+		if unicode.IsLetter(r) {
+			totalLetters++
+			if unicode.Is(unicode.Han, r) {
+				hanLetters++
+				cur.WriteRune(r)
+				continue
+			}
+		}
+		flush()
+	}
+	flush()
+
+	if hanLetters == 0 || totalLetters == 0 || float64(hanLetters)/float64(totalLetters) >= hanLeakRatioThreshold {
 		return vs
 	}
-	seen := make(map[string]struct{})
+
+	seen := make(map[string]struct{}, len(fragments))
 	var examples []string
-	for _, m := range matches {
-		if _, ok := seen[m]; ok {
+	for _, f := range fragments {
+		if _, ok := seen[f]; ok {
 			continue
 		}
-		seen[m] = struct{}{}
+		seen[f] = struct{}{}
 		if len(examples) < 3 {
-			examples = append(examples, m)
+			examples = append(examples, f)
 		}
 	}
 	return append(vs, Violation{
-		Rule:     "non_cjk_fragments",
+		Rule:     "han_fragments",
 		Target:   strings.Join(examples, ", "),
-		Actual:   len(matches),
+		Actual:   len(fragments),
 		Severity: SeverityWarning,
 	})
 }

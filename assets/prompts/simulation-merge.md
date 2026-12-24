@@ -56,3 +56,4 @@ Synthesis rules:
 - Prioritize new reports, but retain stable conclusions from the existing profile that remain valid.
 - Output should be compressed and actionable, avoiding generic statements.
 - Explicitly warn: borrow structure and techniques, do not copy original expressions, characters, or proprietary settings.
+- Language: Write all extracted observations and rules in the same language as the source text(s) (or English if mixed).

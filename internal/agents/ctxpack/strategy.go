@@ -130,7 +130,7 @@ func leadingTask(msgs []agentcore.AgentMessage) string {
 			return first.TextContent()
 		}
 	case corecontext.ContextSummary:
-		// Read legacy Chinese checkpoints as well as new English summaries.
+		// han-whitelist: read legacy Chinese checkpoint task heading alongside English summaries
 		for _, heading := range []string{taskHeading, "## 当前任务\n"} {
 			if _, rest, ok := strings.Cut(first.Summary, heading); ok {
 				task, _, _ := strings.Cut(rest, "\n## ")
