@@ -70,7 +70,7 @@ services:
       DAILY_BUDGET_USD: "20"
       # Phase 5 (monetization): "model tốt hơn cho vai Writer" for tier=paid jobs. Left
       # unset here on purpose — there's no real pricing/model decision yet (see
-      # docs/platform/roadmap.md's Phase 5). Both must be set together or not at all.
+      # the platform repo's docs/roadmap.md, Phase 5). Both must be set together or not at all.
       # PAID_WRITER_PROVIDER: ""
       # PAID_WRITER_MODEL: ""
     volumes:
