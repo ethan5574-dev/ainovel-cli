@@ -129,12 +129,49 @@ func (s *PGStore) RecordUsage(rec UsageRecord) error {
 
 func (s *PGStore) SaveChapter(rec ChapterRecord) error {
 	_, err := s.db.Exec(`
-		INSERT INTO chapters (novel_id, number, title, storage_key, word_count)
-		VALUES ($1, $2, $3, $4, $5)
+		INSERT INTO chapters (novel_id, number, title, storage_key, word_count, volume, volume_title, arc, arc_title)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT (novel_id, number) DO UPDATE
-		SET title = EXCLUDED.title, storage_key = EXCLUDED.storage_key, word_count = EXCLUDED.word_count
-	`, rec.NovelID, rec.Number, rec.Title, rec.StorageKey, rec.WordCount)
+		SET title = EXCLUDED.title, storage_key = EXCLUDED.storage_key, word_count = EXCLUDED.word_count,
+		    volume = EXCLUDED.volume, volume_title = EXCLUDED.volume_title,
+		    arc = EXCLUDED.arc, arc_title = EXCLUDED.arc_title
+	`, rec.NovelID, rec.Number, rec.Title, rec.StorageKey, rec.WordCount,
+		rec.Place.Volume, rec.Place.VolumeTitle, rec.Place.Arc, rec.Place.ArcTitle)
 	return err
+}
+
+func (s *PGStore) SaveStory(rec StoryRecord) error {
+	characters, err := jsonList(rec.Characters)
+	if err != nil {
+		return fmt.Errorf("marshal characters: %w", err)
+	}
+	relationships, err := jsonList(rec.Relationships)
+	if err != nil {
+		return fmt.Errorf("marshal relationships: %w", err)
+	}
+	if _, err := s.db.Exec(`
+		UPDATE novels
+		SET title = COALESCE(NULLIF($2, ''), title), synopsis = COALESCE(NULLIF($3, ''), synopsis),
+		    phase = $4, writing_chapter = $5, updated_at = now()
+		WHERE id = $1
+	`, rec.NovelID, rec.Title, rec.Synopsis, rec.Phase, rec.WritingChapter); err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`
+		INSERT INTO novel_profiles (novel_id, characters, relationships)
+		VALUES ($1, $2, $3)
+		ON CONFLICT (novel_id) DO UPDATE
+		SET characters = EXCLUDED.characters, relationships = EXCLUDED.relationships, updated_at = now()
+	`, rec.NovelID, characters, relationships)
+	return err
+}
+
+// jsonList marshals a nil slice as [], which is what the web app expects of a list.
+func jsonList[T any](items []T) ([]byte, error) {
+	if items == nil {
+		items = []T{}
+	}
+	return json.Marshal(items)
 }
 
 func (s *PGStore) UpdateNovelStatus(novelID, status string) error {

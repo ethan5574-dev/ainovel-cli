@@ -24,6 +24,7 @@ type memStore struct {
 	foreshadows  []ForeshadowRecord
 	qualityScore map[string]float64
 	published    map[string]bool
+	story        StoryRecord
 }
 
 func newMemStore(jobs ...Job) *memStore {
@@ -102,6 +103,13 @@ func (m *memStore) SaveChapter(rec ChapterRecord) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.chapters = append(m.chapters, rec)
+	return nil
+}
+
+func (m *memStore) SaveStory(rec StoryRecord) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.story = rec
 	return nil
 }
 

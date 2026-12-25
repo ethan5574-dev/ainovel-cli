@@ -96,29 +96,9 @@ func consumeJob(eng *host.Host, job *Job, jobs JobStore, chapters ChapterStore) 
 	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
 
-	var prevProgress *domain.Progress
+	pushed := chapterVersions{}
 	var lastError string
 	aborted := false
-
-	harvest := func() error {
-		cur, err := st.Progress.Load()
-		if err != nil {
-			return fmt.Errorf("load progress: %w", err)
-		}
-		for _, ch := range newlyCompletedChapters(prevProgress, cur) {
-			if err := harvestChapter(st, chapters, jobs, job.NovelID, ch); err != nil {
-				return err
-			}
-		}
-		prevProgress = cur
-		if err := harvestReviews(st, jobs, job.NovelID); err != nil {
-			return err
-		}
-		if err := harvestForeshadows(st, jobs, job.NovelID); err != nil {
-			return err
-		}
-		return nil
-	}
 
 	// finish drains to Done() before returning, whatever the trigger (normal
 	// completion, chapter-cap abort, error). Returning early here would race
@@ -148,16 +128,27 @@ func consumeJob(eng *host.Host, job *Job, jobs JobStore, chapters ChapterStore) 
 			if err := jobs.Heartbeat(job.ID); err != nil {
 				return fmt.Errorf("heartbeat: %w", err)
 			}
-			if err := harvest(); err != nil {
+			if err := harvestBook(st, jobs, chapters, job.NovelID, pushed); err != nil {
 				return err
 			}
-		case _, ok := <-eng.Done():
-			if !ok {
-				return finishJob(st, job, jobs, chapters, &prevProgress, lastError, aborted)
-			}
-			return finishJob(st, job, jobs, chapters, &prevProgress, lastError, aborted)
+		case <-eng.Done():
+			return finishJob(st, job, jobs, chapters, pushed, lastError, aborted)
 		}
 	}
+}
+
+// harvestBook pushes everything the web app shows. Safe to repeat: each part upserts.
+func harvestBook(st *store.Store, jobs JobStore, chapters ChapterStore, novelID string, pushed chapterVersions) error {
+	if err := harvestStory(st, jobs, novelID); err != nil {
+		return err
+	}
+	if err := harvestChapters(st, chapters, jobs, novelID, pushed); err != nil {
+		return err
+	}
+	if err := harvestReviews(st, jobs, novelID); err != nil {
+		return err
+	}
+	return harvestForeshadows(st, jobs, novelID)
 }
 
 // finishJob runs one last harvest pass (the ticker may not have fired between the
@@ -166,23 +157,13 @@ func consumeJob(eng *host.Host, job *Job, jobs JobStore, chapters ChapterStore) 
 // deliberately at job.MaxChapters (capAborted) — that stop is the platform's own
 // design (e.g. a trial's 5-chapter cap), not a failure. Anything else — an error event
 // or a budget hard-stop — is reported as failed with the last error event as reason.
-func finishJob(st *store.Store, job *Job, jobs JobStore, chapters ChapterStore, prevProgress **domain.Progress, lastError string, capAborted bool) error {
+func finishJob(st *store.Store, job *Job, jobs JobStore, chapters ChapterStore, pushed chapterVersions, lastError string, capAborted bool) error {
 	cur, err := st.Progress.Load()
 	if err != nil {
 		return fmt.Errorf("load final progress: %w", err)
 	}
-	for _, ch := range newlyCompletedChapters(*prevProgress, cur) {
-		if err := harvestChapter(st, chapters, jobs, job.NovelID, ch); err != nil {
-			return err
-		}
-	}
-	*prevProgress = cur
-
-	if err := harvestReviews(st, jobs, job.NovelID); err != nil {
-		return fmt.Errorf("harvest reviews: %w", err)
-	}
-	if err := harvestForeshadows(st, jobs, job.NovelID); err != nil {
-		return fmt.Errorf("harvest foreshadows: %w", err)
+	if err := harvestBook(st, jobs, chapters, job.NovelID, pushed); err != nil {
+		return err
 	}
 	if err := harvestUsage(st, jobs, job.ID, job.NovelID); err != nil {
 		return fmt.Errorf("harvest usage: %w", err)

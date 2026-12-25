@@ -1,73 +1,114 @@
 package worker
 
 import (
+	"crypto/sha256"
 	"fmt"
+	"strings"
 
 	"github.com/voocel/ainovel-cli/internal/diag"
-	"github.com/voocel/ainovel-cli/internal/domain"
 	"github.com/voocel/ainovel-cli/internal/store"
 )
 
-// newlyCompletedChapters returns chapters present in cur.CompletedChapters but not in
-// prev's, in ascending order. prev may be nil (first poll of a run).
-func newlyCompletedChapters(prev, cur *domain.Progress) []int {
-	if cur == nil {
+// chapterVersions remembers what was last pushed for each chapter. The Editor sends finished
+// chapters back for a rewrite, so "completed" alone does not mean the published text is current.
+type chapterVersions map[int]string
+
+// harvestChapters pushes every completed chapter that is new or has changed since the last call.
+func harvestChapters(st *store.Store, chapters ChapterStore, jobs JobStore, novelID string, pushed chapterVersions) error {
+	progress, err := st.Progress.Load()
+	if err != nil {
+		return fmt.Errorf("load progress: %w", err)
+	}
+	if progress == nil {
 		return nil
 	}
-	seen := make(map[int]bool, len(cur.CompletedChapters))
-	if prev != nil {
-		for _, c := range prev.CompletedChapters {
-			seen[c] = true
-		}
+	places, err := chapterPlaces(st)
+	if err != nil {
+		return err
 	}
-	var fresh []int
-	for _, c := range cur.CompletedChapters {
-		if !seen[c] {
-			fresh = append(fresh, c)
+	for _, chapter := range progress.CompletedChapters {
+		text, err := st.Drafts.LoadChapterText(chapter)
+		if err != nil {
+			return fmt.Errorf("load chapter %d text: %w", chapter, err)
 		}
+		if text == "" {
+			return fmt.Errorf("chapter %d marked complete but chapters/%02d.md is empty", chapter, chapter)
+		}
+		rec := ChapterRecord{
+			NovelID: novelID, Number: chapter, WordCount: progress.ChapterWordCounts[chapter], Place: places[chapter],
+		}
+		if entry, err := st.Outline.GetChapterOutline(chapter); err == nil && entry != nil {
+			rec.Title = entry.Title
+		}
+		// The title the writer settled on wins over the planned one, as in the web studio.
+		if summary, err := st.Summaries.LoadSummary(chapter); err == nil && summary != nil && strings.TrimSpace(summary.Title) != "" {
+			rec.Title = summary.Title
+		}
+		version := fmt.Sprintf("%x %+v", sha256.Sum256([]byte(text)), rec)
+		if pushed[chapter] == version {
+			continue
+		}
+		if rec.StorageKey, err = chapters.Save(novelID, chapter, text); err != nil {
+			return fmt.Errorf("save chapter %d to storage: %w", chapter, err)
+		}
+		if err := jobs.SaveChapter(rec); err != nil {
+			return err
+		}
+		pushed[chapter] = version
 	}
-	return fresh
+	return nil
 }
 
-// harvestChapter reads one committed chapter's text and title out of the book's local
-// store, pushes the text to chapters (object storage or its local stand-in), and records
-// the resulting key in jobs. Called once per chapter newlyCompletedChapters reports new.
-func harvestChapter(st *store.Store, chapters ChapterStore, jobs JobStore, novelID string, chapter int) error {
-	text, err := st.Drafts.LoadChapterText(chapter)
+// chapterPlaces maps global chapter numbers to their volume and arc; empty for flat outlines.
+func chapterPlaces(st *store.Store) (map[int]ChapterPlace, error) {
+	volumes, err := st.Outline.LoadLayeredOutline()
 	if err != nil {
-		return fmt.Errorf("load chapter %d text: %w", chapter, err)
+		return nil, fmt.Errorf("load layered outline: %w", err)
 	}
-	if text == "" {
-		return fmt.Errorf("chapter %d marked complete but chapters/%02d.md is empty", chapter, chapter)
+	places := make(map[int]ChapterPlace)
+	number := 0
+	for _, v := range volumes {
+		for _, a := range v.Arcs {
+			for range a.Chapters {
+				number++
+				places[number] = ChapterPlace{Volume: v.Index, VolumeTitle: v.Title, Arc: a.Index, ArcTitle: a.Title}
+			}
+		}
 	}
+	return places, nil
+}
 
-	title := ""
-	if entry, err := st.Outline.GetChapterOutline(chapter); err == nil && entry != nil {
-		title = entry.Title
-	}
-
-	key, err := chapters.Save(novelID, chapter, text)
+// harvestStory pushes the title, writing progress and story profile.
+func harvestStory(st *store.Store, jobs JobStore, novelID string) error {
+	rec := StoryRecord{NovelID: novelID}
+	progress, err := st.Progress.Load()
 	if err != nil {
-		return fmt.Errorf("save chapter %d to storage: %w", chapter, err)
+		return fmt.Errorf("load progress: %w", err)
 	}
-
-	wordCount := 0
-	if p, err := st.Progress.Load(); err == nil && p != nil {
-		wordCount = p.ChapterWordCounts[chapter]
+	if progress != nil {
+		rec.Phase, rec.WritingChapter = string(progress.Phase), progress.InProgressChapter
 	}
-
-	return jobs.SaveChapter(ChapterRecord{
-		NovelID:    novelID,
-		Number:     chapter,
-		Title:      title,
-		StorageKey: key,
-		WordCount:  wordCount,
-	})
+	book, err := st.Book.Load()
+	if err != nil {
+		return fmt.Errorf("load book metadata: %w", err)
+	}
+	if book != nil {
+		rec.Title, rec.Synopsis = book.Title, book.Synopsis
+	}
+	if rec.Characters, err = st.Characters.Load(); err != nil {
+		return fmt.Errorf("load characters: %w", err)
+	}
+	if rec.Relationships, err = st.World.LoadRelationships(); err != nil {
+		return fmt.Errorf("load relationships: %w", err)
+	}
+	if err := jobs.SaveStory(rec); err != nil {
+		return fmt.Errorf("save story: %w", err)
+	}
+	return nil
 }
 
 // harvestReviews pushes every Editor review (chapter/arc/global scope) into
-// chapter_reviews. Called once at the end of a run — reviews accumulate over the whole
-// book, so there's no incremental "newly reviewed" signal like newlyCompletedChapters.
+// chapter_reviews. Upserts, so it can run on every pass.
 func harvestReviews(st *store.Store, jobs JobStore, novelID string) error {
 	reviews, err := st.World.LoadAllReviews()
 	if err != nil {
@@ -96,8 +137,8 @@ func harvestReviews(st *store.Store, jobs JobStore, novelID string) error {
 	return nil
 }
 
-// harvestForeshadows pushes the full foreshadow ledger into foreshadows. Called once at
-// the end of a run — same reasoning as harvestReviews, the ledger has no per-chapter diff.
+// harvestForeshadows pushes the full foreshadow ledger into foreshadows. Upserts,
+// so it can run on every pass.
 func harvestForeshadows(st *store.Store, jobs JobStore, novelID string) error {
 	entries, err := st.World.LoadForeshadowLedger()
 	if err != nil {
@@ -118,11 +159,12 @@ func harvestForeshadows(st *store.Store, jobs JobStore, novelID string) error {
 	return nil
 }
 
-// computeQualityGate averages the dimension scores of all chapter-scope Editor reviews
-// and records it via jobs.SetQualityGate, publishing the novel when the average meets
-// diag.ThresholdDimScoreLow — reusing the engine's own existing quality bar
-// (ChronicLowDimension diagnostic) rather than inventing a new threshold. A book with no
-// chapter reviews yet is left unpublished (score 0, publish false).
+// computeQualityGate averages the dimension scores of all Editor reviews and records it via
+// jobs.SetQualityGate, publishing the novel when the average meets diag.ThresholdDimScoreLow —
+// reusing the engine's own quality bar (ChronicLowDimension diagnostic) rather than inventing a
+// new threshold. Every scope counts: the engine reviews by arc (long books) or globally (flat
+// ones) and writes chapter reviews only on request. A book that stopped before its first review
+// is left unpublished (score 0, publish false).
 func computeQualityGate(st *store.Store, jobs JobStore, novelID string) error {
 	reviews, err := st.World.LoadAllReviews()
 	if err != nil {
@@ -130,9 +172,6 @@ func computeQualityGate(st *store.Store, jobs JobStore, novelID string) error {
 	}
 	var sum, count int
 	for _, r := range reviews {
-		if r.Scope != "chapter" {
-			continue
-		}
 		for _, d := range r.Dimensions {
 			sum += d.Score
 			count++

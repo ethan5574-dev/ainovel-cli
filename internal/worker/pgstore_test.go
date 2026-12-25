@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/voocel/ainovel-cli/internal/domain"
 )
 
 // TestPGStore exercises PGStore against a real Postgres. It's skipped unless
@@ -351,6 +353,37 @@ func TestPGStore_RecordUsage_SaveChapter_UpdateNovelStatus(t *testing.T) {
 	}
 	if status != "complete" {
 		t.Fatalf("novel status = %s, want complete", status)
+	}
+}
+
+func TestPGStore_SaveStory(t *testing.T) {
+	s, err := OpenPGStore(context.Background(), mustDSN(t))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	_, novelID := seedNovel(t, s.db, "/tmp/novel-story")
+
+	if err := s.SaveStory(StoryRecord{
+		NovelID: novelID, Title: "Thửa đất", Phase: "writing", WritingChapter: 3,
+		Relationships: []domain.RelationshipEntry{{CharacterA: "Lệ", CharacterB: "Huy", Label: "đồng đội"}},
+	}); err != nil {
+		t.Fatalf("save story: %v", err)
+	}
+	// A later pass without a title must not blank the one readers already see.
+	if err := s.SaveStory(StoryRecord{NovelID: novelID, Phase: "complete"}); err != nil {
+		t.Fatalf("save story again: %v", err)
+	}
+	var title, phase, characters string
+	var writing int
+	if err := s.db.QueryRow(`
+		SELECT n.title, n.phase, n.writing_chapter, p.characters::text
+		FROM novels n JOIN novel_profiles p ON p.novel_id = n.id WHERE n.id = $1
+	`, novelID).Scan(&title, &phase, &writing, &characters); err != nil {
+		t.Fatalf("read story: %v", err)
+	}
+	if title != "Thửa đất" || phase != "complete" || writing != 0 || characters != "[]" {
+		t.Fatalf("title=%q phase=%q writing=%d characters=%s", title, phase, writing, characters)
 	}
 }
 

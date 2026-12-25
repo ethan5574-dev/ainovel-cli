@@ -1,6 +1,10 @@
 package worker
 
-import "time"
+import (
+	"time"
+
+	"github.com/voocel/ainovel-cli/internal/domain"
+)
 
 // JobStatus mirrors the generation_jobs.status column.
 type JobStatus string
@@ -41,6 +45,26 @@ type ChapterRecord struct {
 	Title      string
 	StorageKey string
 	WordCount  int
+	Place      ChapterPlace
+}
+
+// ChapterPlace is where a chapter sits in a layered outline; zero for a flat one.
+type ChapterPlace struct {
+	Volume      int
+	VolumeTitle string
+	Arc         int
+	ArcTitle    string
+}
+
+// StoryRecord is the book-level state the web app shows while and after a book is written.
+type StoryRecord struct {
+	NovelID        string
+	Title          string // empty until the engine has named the book; never clears a saved title
+	Synopsis       string
+	Phase          string
+	WritingChapter int
+	Characters     []domain.Character
+	Relationships  []domain.RelationshipEntry
 }
 
 // DimensionScoreRecord is one entry of a ChapterReviewRecord's Dimensions — mirrors
@@ -89,6 +113,7 @@ type JobStore interface {
 	RequeueStale(staleAfter time.Duration) (int, error)
 	RecordUsage(rec UsageRecord) error
 	SaveChapter(rec ChapterRecord) error
+	SaveStory(rec StoryRecord) error
 	UpdateNovelStatus(novelID, status string) error
 	SaveChapterReview(rec ChapterReviewRecord) error
 	SaveForeshadow(rec ForeshadowRecord) error
