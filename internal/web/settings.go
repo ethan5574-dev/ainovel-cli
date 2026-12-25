@@ -30,6 +30,19 @@ func (s *Server) handleSyncRevisions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
+func (s *Server) handleRelationshipMap(w http.ResponseWriter, r *http.Request) {
+	rt, ok := s.rt()
+	if !ok {
+		writeSetupRequired(w)
+		return
+	}
+	if err := rt.BuildRelationshipMap(r.Context()); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
 func (s *Server) handleWritingSettings(w http.ResponseWriter, r *http.Request) {
 	rt, ok := s.rt()
 	if !ok {

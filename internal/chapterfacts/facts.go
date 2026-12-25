@@ -25,8 +25,9 @@ func Properties(includeFeedback bool) []schema.Prop {
 		schema.Property("description", llmcontract.Nullable(schema.String("Description for plant; null for other actions"))).Required(),
 	)
 	relationship := schema.Object(
-		schema.Property("character_a", schema.String("Character A")).Required(),
-		schema.Property("character_b", schema.String("Character B")).Required(),
+		schema.Property("character_a", schema.String("Character A, full name as in the character profiles")).Required(),
+		schema.Property("character_b", schema.String("Character B, full name as in the character profiles")).Required(),
+		schema.Property("label", schema.String("Who they are to each other in 1-4 words, in the story language (e.g. father and daughter, former teacher, rivals); not an event")).Required(),
 		schema.Property("relation", schema.String("Relationship at the chapter end")).Required(),
 	)
 	stateChange := schema.Object(
@@ -43,7 +44,7 @@ func Properties(includeFeedback bool) []schema.Prop {
 		schema.Property("key_events", textList("Key events")).Required(),
 		schema.Property("timeline_events", schema.Array("Timeline events", timeline)).Required(),
 		schema.Property("foreshadow_updates", schema.Array("Foreshadowing operations", foreshadow)).Required(),
-		schema.Property("relationship_changes", schema.Array("Relationship changes", relationship)).Required(),
+		schema.Property("relationship_changes", schema.Array("Relationship changes between any two characters, not only with the protagonist", relationship)).Required(),
 		schema.Property("state_changes", schema.Array("State changes", stateChange)).Required(),
 		schema.Property("cast_intros", schema.Array("New supporting characters", schema.Object(
 			schema.Property("name", schema.String("Name")).Required(),

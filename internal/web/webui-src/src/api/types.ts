@@ -342,6 +342,7 @@ export interface TimelineEvent {
 export interface RelationshipEntry {
   character_a: string
   character_b: string
+  label?: string
   relation: string
   chapter: number
 }

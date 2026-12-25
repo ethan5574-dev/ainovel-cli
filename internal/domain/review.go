@@ -58,6 +58,7 @@ func RestoreOwnPlants(prev, next []ForeshadowUpdate) []ForeshadowUpdate {
 type RelationshipEntry struct {
 	CharacterA string `json:"character_a"`
 	CharacterB string `json:"character_b"`
+	Label      string `json:"label,omitempty"` // who they are to each other in 1-4 words
 	Relation   string `json:"relation"`
 	Chapter    int    `json:"chapter"`
 }

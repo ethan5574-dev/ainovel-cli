@@ -202,6 +202,7 @@ export function applySettings(payload: Record<string, unknown>): Promise<ApplySe
 export function simulate(): Promise<{ ok: boolean }> { return post('/api/simulation') }
 export function diagnostics(): Promise<DiagnosticReport> { return request('/api/diagnostics') }
 export function syncRevisions(): Promise<unknown> { return post('/api/revisions/sync') }
+export function buildRelationshipMap(): Promise<{ ok: boolean }> { return post('/api/relationships/map') }
 
 export function configureProvider(draft: ModelDraft): Promise<ModelConfiguration> {
   return post('/api/config/provider', draft)

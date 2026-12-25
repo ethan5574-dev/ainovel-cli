@@ -5,6 +5,7 @@ import type { BookSnapshot, ChapterDetail, StoryBibleSnapshot, UISnapshot, Writi
 import { ChapterSidebar } from '../components/ChapterSidebar'
 import { ComposerDock } from '../components/ComposerDock'
 import { ReferenceDrawer, type ReferenceTab } from '../components/ReferenceDrawer'
+import { RelationshipMap } from '../components/RelationshipMap'
 import { CoCreateModal, ExportModal, ImportModal } from '../components/Modals'
 import { SettingsModal, type SettingsTab } from '../components/SettingsModal'
 import { Select } from '../components/Select'
@@ -30,7 +31,7 @@ import { computeIssueChapters } from '../utils/reviewIssues'
 import { classifyProviderError, detectRuntimeStopAlert } from '../utils/runtimeErrors'
 import { ManuscriptView } from './ManuscriptView'
 
-type ModalName = 'settings' | 'import' | 'export' | 'cocreate' | null
+type ModalName = 'settings' | 'import' | 'export' | 'cocreate' | 'relmap' | null
 
 const STORY_LANGUAGES: Record<string, string> = {
   auto: 'Tự động theo đề bài',
@@ -897,6 +898,7 @@ export function Dashboard() {
           bible={bible}
           bibleLoading={bibleLoading}
           onRefreshBible={() => void refreshBible()}
+          onOpenMap={() => setModal('relmap')}
           snapshot={snapshot}
           chapter={chapter}
           events={events}
@@ -908,6 +910,14 @@ export function Dashboard() {
         />
       </div>
 
+      {modal === 'relmap' && bible && (
+        <RelationshipMap
+          bible={bible}
+          aiRunning={Boolean(snapshot?.IsRunning)}
+          onRefresh={refreshBible}
+          onClose={() => setModal(null)}
+        />
+      )}
       {modal === 'settings' && (
         <SettingsModal
           snapshot={snapshot}

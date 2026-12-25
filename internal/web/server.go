@@ -147,6 +147,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/library/{action}", s.handleLibraryAction)
 	mux.HandleFunc("GET /api/book", s.handleBook)
 	mux.HandleFunc("GET /api/bible", s.handleBible)
+	mux.HandleFunc("POST /api/relationships/map", s.handleRelationshipMap)
 	mux.HandleFunc("GET /api/chapters/", s.handleChapter)
 	mux.HandleFunc("PUT /api/chapters/", s.handleUpdateChapter)
 	mux.HandleFunc("POST /api/chapters/", s.handleUpdateChapter)

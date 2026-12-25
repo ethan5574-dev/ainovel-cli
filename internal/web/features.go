@@ -364,7 +364,7 @@ type bibleResponse struct {
 	WorldRules    []domain.WorldRule         `json:"worldRules"`
 	Foreshadow    []domain.ForeshadowEntry   `json:"foreshadow"`
 	Timeline      []domain.TimelineEvent     `json:"timeline"`
-	Relationships []domain.RelationshipEntry `json:"relationships"`
+	Relationships []domain.RelationshipEntry `json:"relationships"` // recorded entries plus map labels
 	StateChanges  []domain.StateChange       `json:"stateChanges"`
 	Reviews       []domain.ReviewEntry       `json:"reviews"`
 	StyleRules    *domain.WritingStyleRules  `json:"styleRules,omitempty"`
@@ -403,8 +403,9 @@ func loadBible(rt *host.Host) bibleResponse {
 	if events, err := st.World.LoadTimeline(); err == nil && len(events) > 0 {
 		res.Timeline = events
 	}
-	if rels, err := st.World.LoadRelationships(); err == nil && len(rels) > 0 {
-		res.Relationships = rels
+	if rels, err := st.World.LoadRelationships(); err == nil {
+		labels, _ := st.World.LoadRelationshipMap() // unreadable labels only cost the labels
+		res.Relationships = labels.Merge(rels)
 	}
 	if changes, err := st.World.LoadStateChanges(); err == nil && len(changes) > 0 {
 		res.StateChanges = changes

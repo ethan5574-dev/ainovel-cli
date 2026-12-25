@@ -62,6 +62,7 @@ func chapterFactsSchema() map[string]any {
 	relationship := schema.Object(
 		schema.Property("character_a", schema.String("Character A")).Required(),
 		schema.Property("character_b", schema.String("Character B")).Required(),
+		schema.Property("label", schema.String("Who they are to each other in 1-4 words, in the story language; not an event")).Required(),
 		schema.Property("relation", schema.String("Relationship change")).Required(),
 		schema.Property("chapter", schema.Int("Chapter number")).Required(),
 	)

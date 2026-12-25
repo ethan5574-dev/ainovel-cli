@@ -38,6 +38,7 @@ type Prompts struct {
 	SimulationSource string
 	SimulationMerge  string
 	RevisionAnalyze  string
+	RelationshipMap  string // Short labels for the character map (display only).
 
 	// Arbiter decision prompts (LLM-as-function, without simulation-guidance wrapping).
 	ArbiterPlanStart    string
@@ -186,6 +187,7 @@ func loadPrompts() Prompts {
 		SimulationSource: mustRead(promptsFS, "prompts/simulation-source.md"),
 		SimulationMerge:  mustRead(promptsFS, "prompts/simulation-merge.md"),
 		RevisionAnalyze:  mustRead(promptsFS, "prompts/revision-analyze.md"),
+		RelationshipMap:  mustRead(promptsFS, "prompts/relationship-map.md"),
 
 		ArbiterPlanStart:    mustRead(promptsFS, "prompts/arbiter-plan-start.md"),
 		ArbiterIntervention: mustRead(promptsFS, "prompts/arbiter-intervention.md"),

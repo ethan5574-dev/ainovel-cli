@@ -562,3 +562,21 @@ func TestRenderWorldRules(t *testing.T) {
 		t.Error("empty boundary rendered")
 	}
 }
+
+func TestUpdateRelationshipsReplacesLabelOfKnownPair(t *testing.T) {
+	s := NewStore(t.TempDir())
+	if err := s.Init(); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct{ label, want string }{
+		{"", ""}, {"đồng nghiệp", "đồng nghiệp"}, {"vợ chồng", "vợ chồng"}, {"", "vợ chồng"},
+	} {
+		if err := s.World.UpdateRelationships([]domain.RelationshipEntry{{CharacterA: "Lệ", CharacterB: "Huy", Label: step.label, Relation: "r"}}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.World.LoadRelationships()
+		if err != nil || len(got) != 1 || got[0].Label != step.want {
+			t.Fatalf("after label %q: got %+v, err %v; want label %q", step.label, got, err, step.want)
+		}
+	}
+}

@@ -259,6 +259,23 @@ func (s *WorldStore) LoadRelationships() ([]domain.RelationshipEntry, error) {
 	return entries, nil
 }
 
+// SaveRelationshipMap stores the display-only relationship labels.
+func (s *WorldStore) SaveRelationshipMap(m domain.RelationshipMap) error {
+	return s.io.WriteJSON("meta/relationship_map.json", m)
+}
+
+// LoadRelationshipMap returns nil when no map has been built yet.
+func (s *WorldStore) LoadRelationshipMap() (*domain.RelationshipMap, error) {
+	var m domain.RelationshipMap
+	if err := s.io.ReadJSON("meta/relationship_map.json", &m); err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &m, nil
+}
+
 // UpdateRelationships 合并关系变化。
 func (s *WorldStore) UpdateRelationships(changes []domain.RelationshipEntry) error {
 	return s.io.WithWriteLock(func() error {
@@ -277,6 +294,9 @@ func (s *WorldStore) UpdateRelationships(changes []domain.RelationshipEntry) err
 			if i, ok := idx[key]; ok {
 				existing[i].Relation = c.Relation
 				existing[i].Chapter = c.Chapter
+				if c.Label != "" {
+					existing[i].Label = c.Label
+				}
 			} else {
 				idx[key] = len(existing)
 				existing = append(existing, c)

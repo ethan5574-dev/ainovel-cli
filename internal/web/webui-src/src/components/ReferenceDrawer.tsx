@@ -120,6 +120,7 @@ export function ReferenceDrawer({
   bible,
   bibleLoading,
   onRefreshBible,
+  onOpenMap,
   snapshot,
   chapter,
   events,
@@ -136,6 +137,7 @@ export function ReferenceDrawer({
   bible: StoryBibleSnapshot | null
   bibleLoading: boolean
   onRefreshBible: () => void
+  onOpenMap: () => void
   snapshot: UISnapshot | null
   chapter: ChapterDetail | null
   events: HostEvent[]
@@ -576,6 +578,11 @@ export function ReferenceDrawer({
           </div>
         ) : activeTab === 'chars' ? (
           <div className="da-ref-stack">
+            {bible && bible.relationships.length > 0 && (
+              <button type="button" className="da-pill-btn relmap-open" onClick={onOpenMap}>
+                {t('relmapOpen')}
+              </button>
+            )}
             {inChapterChars.length === 0 && otherChars.length === 0 && extraSnapshots.length === 0 ? (
               <p className="muted-copy">{t('charactersEmpty')}</p>
             ) : (
