@@ -3,6 +3,7 @@ package host
 import (
 	"fmt"
 	"slices"
+	"sync/atomic"
 
 	"github.com/voocel/ainovel-cli/internal/domain"
 	"github.com/voocel/ainovel-cli/internal/flow"
@@ -18,6 +19,9 @@ type ChapterAdvanceGate struct {
 	store  *store.Store
 	pause  func(reason string)
 	report func(level, summary string)
+	// reached: the current run stopped here as intended (next chapter not approved, or a hold
+	// was consumed), as opposed to stopping on an error, the budget or an abort.
+	reached atomic.Bool
 }
 
 func NewChapterAdvanceGate(s *store.Store, pause func(reason string), report func(level, summary string)) *ChapterAdvanceGate {
@@ -94,6 +98,7 @@ func (g *ChapterAdvanceGate) handleHold(hold domain.AdvanceHold) bool {
 		case domain.AdvanceHoldAtChapter:
 			msg = fmt.Sprintf("Reached chapter %d; paused as requested", hold.TargetChapter)
 		}
+		g.reached.Store(true)
 		g.pauseNow(withAdvanceReason(msg, hold.Reason))
 		return true
 	default:
@@ -208,6 +213,7 @@ func (g *ChapterAdvanceGate) Allow(inst *flow.Instruction) (bool, error) {
 	if latest == 0 {
 		message = fmt.Sprintf("Plan ready; chapter-by-chapter review awaits approval for chapter %d. Use /next to generate it, or enter revision feedback", target)
 	}
+	g.reached.Store(true)
 	g.pauseNow(message)
 	return false, nil
 }

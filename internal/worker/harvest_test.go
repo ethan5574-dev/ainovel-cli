@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/voocel/ainovel-cli/internal/domain"
@@ -185,76 +186,51 @@ func TestHarvestForeshadows(t *testing.T) {
 	}
 }
 
-func TestComputeQualityGate(t *testing.T) {
-	dir := t.TempDir()
-	st := store.NewStore(dir)
-
-	if err := st.World.SaveReview(domain.ReviewEntry{
-		Chapter: 1, Scope: "chapter", Verdict: "accept",
-		Dimensions: []domain.DimensionScore{{Dimension: "consistency", Score: 90}, {Dimension: "hook", Score: 90}},
-	}); err != nil {
-		t.Fatalf("seed review: %v", err)
-	}
-
-	jobs := newMemStore()
-	if err := computeQualityGate(st, jobs, "novel-1"); err != nil {
-		t.Fatalf("computeQualityGate: %v", err)
-	}
-	if score := jobs.qualityScore["novel-1"]; score != 90 {
-		t.Fatalf("expected quality score 90, got %v", score)
-	}
-	if !jobs.published["novel-1"] {
-		t.Fatal("expected novel to be published at score 90")
-	}
-}
-
-func TestComputeQualityGate_ArcReviewsCount(t *testing.T) {
+func TestHarvestQualityScore(t *testing.T) {
 	st := store.NewStore(t.TempDir())
-	if err := st.World.SaveReview(domain.ReviewEntry{
-		Chapter: 12, Scope: "arc", Verdict: "polish",
-		Dimensions: []domain.DimensionScore{{Dimension: "consistency", Score: 82}, {Dimension: "hook", Score: 84}},
-	}); err != nil {
-		t.Fatalf("seed review: %v", err)
-	}
 	jobs := newMemStore()
-	if err := computeQualityGate(st, jobs, "novel-1"); err != nil {
-		t.Fatalf("computeQualityGate: %v", err)
+	if err := harvestQualityScore(st, jobs, "novel-1"); err != nil {
+		t.Fatalf("no reviews: %v", err)
 	}
-	if !jobs.published["novel-1"] || jobs.qualityScore["novel-1"] != 83 {
-		t.Fatalf("arc reviews are the only ones the engine schedules; score %v", jobs.qualityScore["novel-1"])
+	if score, ok := jobs.qualityScore["novel-1"]; !ok || score != 0 {
+		t.Fatalf("a book without reviews must score 0, got %v", score)
+	}
+
+	// Arc reviews are the only ones the engine schedules for long books, so every scope counts.
+	for _, r := range []domain.ReviewEntry{
+		{Chapter: 1, Scope: "chapter", Verdict: "accept", Dimensions: []domain.DimensionScore{{Dimension: "consistency", Score: 90}, {Dimension: "hook", Score: 92}}},
+		{Chapter: 12, Scope: "arc", Verdict: "polish", Dimensions: []domain.DimensionScore{{Dimension: "consistency", Score: 82}, {Dimension: "hook", Score: 84}}},
+	} {
+		if err := st.World.SaveReview(r); err != nil {
+			t.Fatalf("seed review: %v", err)
+		}
+	}
+	if err := harvestQualityScore(st, jobs, "novel-1"); err != nil {
+		t.Fatalf("harvestQualityScore: %v", err)
+	}
+	if score := jobs.qualityScore["novel-1"]; score != 87 {
+		t.Fatalf("expected the average 87, got %v", score)
 	}
 }
 
-func TestComputeQualityGate_BelowThresholdDoesNotPublish(t *testing.T) {
-	dir := t.TempDir()
-	st := store.NewStore(dir)
-
-	if err := st.World.SaveReview(domain.ReviewEntry{
-		Chapter: 1, Scope: "chapter", Verdict: "rewrite",
-		Dimensions: []domain.DimensionScore{{Dimension: "consistency", Score: 40}},
-	}); err != nil {
-		t.Fatalf("seed review: %v", err)
-	}
-
+// meta/usage.json counts the whole book, so a second job must record only its own share.
+func TestHarvestUsage_ContinuationRecordsOnlyTheDifference(t *testing.T) {
+	st := store.NewStore(t.TempDir())
 	jobs := newMemStore()
-	if err := computeQualityGate(st, jobs, "novel-1"); err != nil {
-		t.Fatalf("computeQualityGate: %v", err)
+	for i, total := range []domain.AgentUsageTotals{
+		{Input: 1000, Output: 200, CacheRead: 50, Cost: 0.5},
+		{Input: 1600, Output: 300, CacheRead: 50, Cost: 0.75},
+	} {
+		if err := st.Usage.Save(domain.UsageState{Schema: domain.UsageSchemaVersion, Overall: total}); err != nil {
+			t.Fatalf("seed usage: %v", err)
+		}
+		if err := harvestUsage(st, jobs, fmt.Sprintf("job-%d", i+1), "novel-1"); err != nil {
+			t.Fatalf("harvestUsage: %v", err)
+		}
 	}
-	if jobs.published["novel-1"] {
-		t.Fatal("expected novel to remain unpublished below threshold")
-	}
-}
-
-func TestComputeQualityGate_NoReviewsDoesNotPublish(t *testing.T) {
-	dir := t.TempDir()
-	st := store.NewStore(dir)
-
-	jobs := newMemStore()
-	if err := computeQualityGate(st, jobs, "novel-1"); err != nil {
-		t.Fatalf("computeQualityGate: %v", err)
-	}
-	if jobs.published["novel-1"] {
-		t.Fatal("expected no publish with zero reviews")
+	want := UsageRecord{JobID: "job-2", NovelID: "novel-1", InputTokens: 600, OutputTokens: 100, CostUSD: 0.25}
+	if got := jobs.usage[1]; got != want {
+		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }
 

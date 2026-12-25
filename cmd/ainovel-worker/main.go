@@ -28,8 +28,8 @@ func main() {
 	workerID := envOr("WORKER_ID", defaultWorkerID())
 	pollInterval := envDuration("POLL_INTERVAL", 5*time.Second)
 	staleAfter := envDuration("STALE_AFTER", 10*time.Minute)
-	// System-wide cost layer 3 (plan's business-model.md): 0 means unlimited, so a
-	// single-operator deploy without this set behaves exactly as it did in Phase 1.
+	// System-wide cost layer 3 (plan's business-model.md): 0 means unlimited. The amount set on
+	// the web app's admin page, when there is one, wins over this.
 	dailyBudgetUSD := envFloat("DAILY_BUDGET_USD", 0)
 	// Phase 5's "model tốt hơn cho vai Writer" for tier=paid jobs. Both unset (the
 	// default) means no override — paid jobs use the same Writer model as everyone
@@ -57,14 +57,14 @@ func main() {
 	chapters := worker.NewLocalChapterStore(chapterRoot)
 
 	slog.Info("ainovel-worker started", "worker_id", workerID, "poll_interval", pollInterval, "stale_after", staleAfter, "daily_budget_usd", dailyBudgetUSD, "paid_writer_override", paidWriterOverride != nil)
-	run(ctx, store, baseCfg, chapters, workspaceRoot, workerID, pollInterval, staleAfter, dailyBudgetUSD, paidWriterOverride)
+	run(ctx, store, baseCfg, chapters, workspaceRoot, chapterRoot, workerID, pollInterval, staleAfter, dailyBudgetUSD, paidWriterOverride)
 	slog.Info("ainovel-worker stopped")
 }
 
 // run polls for work until ctx is cancelled (SIGINT/SIGTERM). A missing queue check
 // (RequeueStale) runs on the same cadence as ClaimNextJob so a crashed sibling worker's
 // jobs come back within one poll interval of staleAfter, not on a separate timer.
-func run(ctx context.Context, store *worker.PGStore, baseCfg bootstrap.Config, chapters worker.ChapterStore, workspaceRoot, workerID string, pollInterval, staleAfter time.Duration, dailyBudgetUSD float64, paidWriterOverride *bootstrap.RoleConfig) {
+func run(ctx context.Context, store *worker.PGStore, baseCfg bootstrap.Config, chapters worker.ChapterStore, workspaceRoot, chapterRoot, workerID string, pollInterval, staleAfter time.Duration, dailyBudgetUSD float64, paidWriterOverride *bootstrap.RoleConfig) {
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 
@@ -79,10 +79,22 @@ func run(ctx context.Context, store *worker.PGStore, baseCfg bootstrap.Config, c
 				slog.Warn("requeued stale jobs", "count", n)
 			}
 
+			if n, err := worker.PurgeDeleted(store, workspaceRoot, chapterRoot); err != nil {
+				slog.Error("purge deleted novels failed", "err", err)
+			} else if n > 0 {
+				slog.Info("purged deleted novels", "count", n)
+			}
+
 			// Cost layer 3: past the daily cap, leave jobs queued rather than claim and
-			// spend — they pick up automatically once spend resets at local midnight
-			// (TodaySpendUSD uses the DB's own "now()", so this is a moving window, not
-			// a fixed reset job).
+			// spend — they pick up automatically once spend resets at midnight
+			// in Vietnam (TodaySpendUSD computes it on every call; there is no reset job).
+			dailyBudgetUSD := dailyBudgetUSD
+			if usd, ok, err := store.TotalUSDPerDay(); err != nil {
+				slog.Error("read daily budget failed", "err", err)
+				continue
+			} else if ok {
+				dailyBudgetUSD = usd
+			}
 			if dailyBudgetUSD > 0 {
 				spent, err := store.TodaySpendUSD()
 				if err != nil {
@@ -117,6 +129,10 @@ func runOne(store *worker.PGStore, baseCfg bootstrap.Config, chapters worker.Cha
 		slog.Error("job errored", "job_id", job.ID, "err", err)
 		if failErr := store.FailJob(job.ID, err.Error()); failErr != nil {
 			slog.Error("failed to record job failure", "job_id", job.ID, "err", failErr)
+		}
+		// Without this the author would see "writing" forever and could not retry.
+		if failErr := store.UpdateNovelStatus(job.NovelID, "failed"); failErr != nil {
+			slog.Error("failed to record novel failure", "novel_id", job.NovelID, "err", failErr)
 		}
 		return
 	}

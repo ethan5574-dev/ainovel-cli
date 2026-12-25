@@ -23,8 +23,10 @@ type memStore struct {
 	reviews      []ChapterReviewRecord
 	foreshadows  []ForeshadowRecord
 	qualityScore map[string]float64
-	published    map[string]bool
 	story        StoryRecord
+	charged      map[string]int
+	replies      map[string]string
+	edits        []ChapterEdit
 }
 
 func newMemStore(jobs ...Job) *memStore {
@@ -33,7 +35,8 @@ func newMemStore(jobs ...Job) *memStore {
 		novelStatus:  make(map[string]string),
 		failed:       make(map[string]string),
 		qualityScore: make(map[string]float64),
-		published:    make(map[string]bool),
+		charged:      make(map[string]int),
+		replies:      make(map[string]string),
 	}
 	for i := range jobs {
 		j := jobs[i]
@@ -56,14 +59,14 @@ func (m *memStore) ClaimNextJob(workerID string) (*Job, error) {
 	return nil, nil
 }
 
-func (m *memStore) Heartbeat(jobID string) error {
+func (m *memStore) Heartbeat(jobID string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.jobs[jobID]; !ok {
-		return fmt.Errorf("unknown job %s", jobID)
+		return false, fmt.Errorf("unknown job %s", jobID)
 	}
 	m.heartbeats++
-	return nil
+	return false, nil
 }
 
 func (m *memStore) CompleteJob(jobID string) error {
@@ -90,7 +93,56 @@ func (m *memStore) FailJob(jobID, reason string) error {
 	return nil
 }
 
+func (m *memStore) ChargeChapters(jobID string, n int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.charged[jobID] = n
+	return nil
+}
+
+func (m *memStore) InstructionTaken(jobID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.jobs[jobID].Instruction = ""
+	return nil
+}
+
+func (m *memStore) SaveReply(jobID, text string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.replies[jobID] = text
+	return nil
+}
+
+func (m *memStore) ChapterEdits(string) ([]ChapterEdit, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.edits, nil
+}
+
+func (m *memStore) ClearChapterEdits(string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.edits = nil
+	return nil
+}
+
 func (m *memStore) RequeueStale(time.Duration) (int, error) { return 0, nil }
+
+func (m *memStore) NovelUsage(novelID string) (UsageRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	total := UsageRecord{NovelID: novelID}
+	for _, rec := range m.usage {
+		if rec.NovelID == novelID {
+			total.InputTokens += rec.InputTokens
+			total.OutputTokens += rec.OutputTokens
+			total.CacheReadTokens += rec.CacheReadTokens
+			total.CostUSD += rec.CostUSD
+		}
+	}
+	return total, nil
+}
 
 func (m *memStore) RecordUsage(rec UsageRecord) error {
 	m.mu.Lock()
@@ -146,13 +198,10 @@ func (m *memStore) SaveForeshadow(rec ForeshadowRecord) error {
 	return nil
 }
 
-func (m *memStore) SetQualityGate(novelID string, score float64, publish bool) error {
+func (m *memStore) SetQualityScore(novelID string, score float64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.qualityScore[novelID] = score
-	if publish {
-		m.published[novelID] = true
-	}
 	return nil
 }
 

@@ -25,7 +25,15 @@ type Job struct {
 	Status       JobStatus
 	Tier         string
 	BudgetUSD    float64
-	MaxChapters  int // 0 means unset (no override)
+	MaxChapters  int    // 0 means unset (no override)
+	Instruction  string // the author's feedback, handled before any new chapter
+}
+
+// ChapterEdit is the author's own version of a finished chapter.
+type ChapterEdit struct {
+	Chapter int
+	Title   string
+	Body    string
 }
 
 // UsageRecord is one entry appended to usage_ledger after a run.
@@ -105,22 +113,31 @@ type JobStore interface {
 	// so N worker processes never race on the same row) and marks it running.
 	// Returns nil, nil when the queue is empty.
 	ClaimNextJob(workerID string) (*Job, error)
-	Heartbeat(jobID string) error
+	// Heartbeat also reports whether the author has deleted the novel, so the run can stop.
+	Heartbeat(jobID string) (deleted bool, err error)
 	CompleteJob(jobID string) error
 	FailJob(jobID, reason string) error
+	// ChargeChapters lowers what the job counts against the author's daily chapters to n.
+	ChargeChapters(jobID string, n int) error
+	// InstructionTaken forgets the job's instruction once the engine has recorded it.
+	InstructionTaken(jobID string) error
+	SaveReply(jobID, text string) error
+	ChapterEdits(novelID string) ([]ChapterEdit, error)
+	ClearChapterEdits(novelID string) error
 	// RequeueStale puts running jobs whose heartbeat is older than staleAfter back to
 	// queued — the recovery path for a worker that crashed mid-job. Returns the count requeued.
 	RequeueStale(staleAfter time.Duration) (int, error)
+	// NovelUsage is the total recorded so far for a novel, over all of its jobs.
+	NovelUsage(novelID string) (UsageRecord, error)
 	RecordUsage(rec UsageRecord) error
 	SaveChapter(rec ChapterRecord) error
 	SaveStory(rec StoryRecord) error
 	UpdateNovelStatus(novelID, status string) error
 	SaveChapterReview(rec ChapterReviewRecord) error
 	SaveForeshadow(rec ForeshadowRecord) error
-	// SetQualityGate records the book's average Editor dimension score and, if publish
-	// is true, stamps published_at — the only thing that makes a novel visible on the
-	// public read page (Phase 3).
-	SetQualityGate(novelID string, score float64, publish bool) error
+	// SetQualityScore records the book's average Editor dimension score. It never publishes:
+	// the web app lets the author do that once the score is high enough.
+	SetQualityScore(novelID string, score float64) error
 	// TodaySpendUSD sums usage_ledger.cost_usd recorded since local midnight — the
 	// system-wide daily budget cap (plan's cost layer 3): the worker checks this before
 	// claiming a new job, so a busy day queues jobs instead of spending past the cap.

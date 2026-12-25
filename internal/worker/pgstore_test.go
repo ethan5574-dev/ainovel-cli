@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -230,7 +231,7 @@ func TestPGStore_Heartbeat_CompleteJob_FailJob(t *testing.T) {
 		t.Fatalf("claim: %v", err)
 	}
 
-	if err := s.Heartbeat(jobID); err != nil {
+	if _, err := s.Heartbeat(jobID); err != nil {
 		t.Fatalf("heartbeat: %v", err)
 	}
 	var hb time.Time
@@ -480,37 +481,112 @@ func TestPGStore_SaveForeshadow_UpsertsOnConflict(t *testing.T) {
 	}
 }
 
-func TestPGStore_SetQualityGate(t *testing.T) {
-	dsn := mustDSN(t)
-	ctx := context.Background()
-	s, err := OpenPGStore(ctx, dsn)
+// The worker only scores a novel; publishing is the author's decision, made in the web app.
+func TestPGStore_SetQualityScoreDoesNotPublish(t *testing.T) {
+	s, err := OpenPGStore(context.Background(), mustDSN(t))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
 	defer func() { _ = s.Close() }()
 
-	_, novelID := seedNovel(t, s.db, "/tmp/novel-h")
-
-	if err := s.SetQualityGate(novelID, 55.5, false); err != nil {
-		t.Fatalf("set quality gate (below threshold): %v", err)
+	_, novelID := seedNovel(t, s.db, "")
+	if err := s.SetQualityScore(novelID, 82); err != nil {
+		t.Fatalf("set quality score: %v", err)
 	}
 	var score float64
-	var publishedAt sql.NullTime
-	if err := s.db.QueryRow(`SELECT quality_score, published_at FROM novels WHERE id = $1`, novelID).Scan(&score, &publishedAt); err != nil {
+	var visibility string
+	if err := s.db.QueryRow(`SELECT quality_score, visibility FROM novels WHERE id = $1`, novelID).Scan(&score, &visibility); err != nil {
 		t.Fatalf("read novel: %v", err)
 	}
-	if score != 55.5 || publishedAt.Valid {
-		t.Fatalf("expected score=55.5, unpublished; got score=%v published_at=%v", score, publishedAt)
+	if score != 82 || visibility != "private" {
+		t.Fatalf("got score %v, visibility %q; want 82, private", score, visibility)
+	}
+}
+
+func TestPurgeDeleted(t *testing.T) {
+	s, err := OpenPGStore(context.Background(), mustDSN(t))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+
+	_, novelID := seedNovel(t, s.db, "")
+	_, keptID := seedNovel(t, s.db, "")
+	jobID := seedJob(t, s.db, novelID, 1)
+	root := t.TempDir()
+	chapters := NewLocalChapterStore(root)
+	for _, id := range []string{novelID, keptID} {
+		key, err := chapters.Save(id, 1, "text")
+		if err != nil {
+			t.Fatalf("save text: %v", err)
+		}
+		if err := s.SaveChapter(ChapterRecord{NovelID: id, Number: 1, StorageKey: key}); err != nil {
+			t.Fatalf("save chapter: %v", err)
+		}
+	}
+	if err := s.RecordUsage(UsageRecord{JobID: jobID, NovelID: novelID, CostUSD: 0.4}); err != nil {
+		t.Fatalf("record usage: %v", err)
+	}
+	if _, err := s.db.Exec(`UPDATE generation_jobs SET status = 'running' WHERE id = $1`, jobID); err != nil {
+		t.Fatalf("start job: %v", err)
+	}
+	if deleted, err := s.Heartbeat(jobID); err != nil || deleted {
+		t.Fatalf("heartbeat before deletion: deleted=%v err=%v", deleted, err)
+	}
+	if _, err := s.db.Exec(`UPDATE novels SET deleted_at = now() WHERE id = $1`, novelID); err != nil {
+		t.Fatalf("delete novel: %v", err)
+	}
+	if deleted, err := s.Heartbeat(jobID); err != nil || !deleted {
+		t.Fatalf("heartbeat must report the deletion: deleted=%v err=%v", deleted, err)
 	}
 
-	if err := s.SetQualityGate(novelID, 82, true); err != nil {
-		t.Fatalf("set quality gate (publish): %v", err)
+	count := func(id string) (n int) {
+		t.Helper()
+		if err := s.db.QueryRow(`SELECT count(*) FROM chapters WHERE novel_id = $1`, id).Scan(&n); err != nil {
+			t.Fatalf("count chapters: %v", err)
+		}
+		return n
 	}
-	if err := s.db.QueryRow(`SELECT quality_score, published_at FROM novels WHERE id = $1`, novelID).Scan(&score, &publishedAt); err != nil {
+	if _, err := PurgeDeleted(s, root); err != nil {
+		t.Fatalf("purge: %v", err)
+	}
+	if count(novelID) != 1 {
+		t.Fatal("a novel must not be purged while its job is running")
+	}
+
+	// A crashed worker's job goes back to queued; it must be neither claimed nor left waiting.
+	if _, err := s.db.Exec(`UPDATE generation_jobs SET status = 'queued', created_at = '2000-01-01' WHERE id = $1`, jobID); err != nil {
+		t.Fatalf("requeue: %v", err)
+	}
+	if job, err := s.ClaimNextJob("w"); err != nil || (job != nil && job.ID == jobID) {
+		t.Fatalf("claimed the job of a deleted novel: %+v, %v", job, err)
+	}
+	if n, err := PurgeDeleted(s, root); err != nil || n != 1 {
+		t.Fatalf("purge: n=%d err=%v", n, err)
+	}
+	if n, err := PurgeDeleted(s, root); err != nil || n != 0 {
+		t.Fatalf("a purged novel must not come back: n=%d err=%v", n, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, novelID)); !os.IsNotExist(err) {
+		t.Fatalf("files still there: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, keptID, "01.md")); err != nil {
+		t.Fatalf("another novel's files were touched: %v", err)
+	}
+	if count(novelID) != 0 || count(keptID) != 1 {
+		t.Fatalf("chapters left: deleted=%d kept=%d", count(novelID), count(keptID))
+	}
+	var prompt, status, jobStatus string
+	if err := s.db.QueryRow(`
+		SELECT n.prompt, n.status, j.status FROM novels n JOIN generation_jobs j ON j.novel_id = n.id WHERE n.id = $1
+	`, novelID).Scan(&prompt, &status, &jobStatus); err != nil {
 		t.Fatalf("read novel: %v", err)
 	}
-	if score != 82 || !publishedAt.Valid {
-		t.Fatalf("expected score=82, published; got score=%v published_at=%v", score, publishedAt)
+	if prompt != "" || status != "deleted" || jobStatus != "failed" {
+		t.Fatalf("prompt=%q status=%q job=%q", prompt, status, jobStatus)
+	}
+	if used, err := s.NovelUsage(novelID); err != nil || used.CostUSD != 0.4 {
+		t.Fatalf("spending must stay on record: %+v, %v", used, err)
 	}
 }
 
@@ -561,5 +637,60 @@ func TestPGStore_TodaySpendUSD(t *testing.T) {
 	}
 	if spentAfter != spent {
 		t.Fatalf("today spend changed after inserting a yesterday-dated row: %v -> %v (yesterday's 99 must not count)", spent, spentAfter)
+	}
+}
+
+func TestPGStore_FeedbackEditsAndLimits(t *testing.T) {
+	s, err := OpenPGStore(context.Background(), mustDSN(t))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	_, novelID := seedNovel(t, s.db, "")
+	jobID := seedJobTier(t, s.db, novelID, "paid", 1) // first in the queue whatever else is there
+	mustExec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.db.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustExec(`UPDATE generation_jobs SET instruction = 'Sửa chương 1', chapters_charged = 5 WHERE id = $1`, jobID)
+	mustExec(`INSERT INTO chapter_edits (novel_id, number, title, body) VALUES ($1, 2, 'Hai', 'b'), ($1, 1, 'Một', 'a')`, novelID)
+
+	job, err := s.ClaimNextJob("w")
+	if err != nil || job == nil || job.ID != jobID || job.Instruction != "Sửa chương 1" {
+		t.Fatalf("claimed %+v, %v", job, err)
+	}
+	edits, err := s.ChapterEdits(novelID)
+	if err != nil || len(edits) != 2 || edits[0] != (ChapterEdit{1, "Một", "a"}) {
+		t.Fatalf("edits = %+v, %v", edits, err)
+	}
+	for _, err := range []error{
+		s.ClearChapterEdits(novelID), s.InstructionTaken(jobID), s.SaveReply(jobID, "Đoạn nào?"),
+		s.ChargeChapters(jobID, 3), s.ChargeChapters(jobID, 9),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var instruction, reply string
+	var charged, left int
+	if err := s.db.QueryRow(`
+		SELECT instruction, reply, chapters_charged, (SELECT count(*) FROM chapter_edits WHERE novel_id = $2)
+		FROM generation_jobs WHERE id = $1`, jobID, novelID).Scan(&instruction, &reply, &charged, &left); err != nil {
+		t.Fatal(err)
+	}
+	if instruction != "" || reply != "Đoạn nào?" || charged != 3 || left != 0 {
+		t.Fatalf("instruction=%q reply=%q charged=%d edits=%d", instruction, reply, charged, left)
+	}
+
+	mustExec(`UPDATE platform_settings SET total_usd_per_day = NULL`)
+	if _, ok, err := s.TotalUSDPerDay(); err != nil || ok {
+		t.Fatalf("an empty setting must leave the worker's own: ok=%v err=%v", ok, err)
+	}
+	mustExec(`UPDATE platform_settings SET total_usd_per_day = 2.5`)
+	defer mustExec(`UPDATE platform_settings SET total_usd_per_day = NULL`)
+	if usd, ok, err := s.TotalUSDPerDay(); err != nil || !ok || usd != 2.5 {
+		t.Fatalf("usd=%v ok=%v err=%v", usd, ok, err)
 	}
 }

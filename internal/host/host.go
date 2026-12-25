@@ -549,6 +549,7 @@ func (h *Host) startEngine(initial *flow.Instruction) bool {
 	}
 	previous := h.lifecycle
 	h.lifecycle = lifecycleRunning
+	h.gate.reached.Store(false)
 	if !h.engine.start(initial) {
 		h.lifecycle = previous
 		return false
@@ -959,6 +960,10 @@ func (h *Host) AdvanceOneChapter() error {
 	}
 	return nil
 }
+
+// StoppedAtGate reports whether the last run ended because the next chapter needs approval or
+// a requested pause was reached. False after an error, a budget stop or an abort.
+func (h *Host) StoppedAtGate() bool { return h.gate.reached.Load() }
 
 // Steer 提交用户干预（运行中随时可用；停机时裁定后视动作决定是否拉起引擎）。
 // TUI 通过 tea.Cmd 等待结果，因此能收到真实裁定/持久化错误而不会阻塞界面。

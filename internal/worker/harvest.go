@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/voocel/ainovel-cli/internal/diag"
 	"github.com/voocel/ainovel-cli/internal/store"
 )
 
@@ -159,13 +158,12 @@ func harvestForeshadows(st *store.Store, jobs JobStore, novelID string) error {
 	return nil
 }
 
-// computeQualityGate averages the dimension scores of all Editor reviews and records it via
-// jobs.SetQualityGate, publishing the novel when the average meets diag.ThresholdDimScoreLow —
-// reusing the engine's own quality bar (ChronicLowDimension diagnostic) rather than inventing a
-// new threshold. Every scope counts: the engine reviews by arc (long books) or globally (flat
-// ones) and writes chapter reviews only on request. A book that stopped before its first review
-// is left unpublished (score 0, publish false).
-func computeQualityGate(st *store.Store, jobs JobStore, novelID string) error {
+// harvestQualityScore records the average dimension score of all Editor reviews. The web app
+// compares it with the engine's own bar (diag.ThresholdDimScoreLow) before it lets the author
+// list the novel publicly. Every scope counts: the engine reviews by arc (long books) or
+// globally (flat ones) and writes chapter reviews only on request. A book that stopped before
+// its first review scores 0.
+func harvestQualityScore(st *store.Store, jobs JobStore, novelID string) error {
 	reviews, err := st.World.LoadAllReviews()
 	if err != nil {
 		return fmt.Errorf("load reviews: %w", err)
@@ -181,15 +179,14 @@ func computeQualityGate(st *store.Store, jobs JobStore, novelID string) error {
 	if count > 0 {
 		avg = float64(sum) / float64(count)
 	}
-	publish := count > 0 && avg >= float64(diag.ThresholdDimScoreLow)
-	if err := jobs.SetQualityGate(novelID, avg, publish); err != nil {
-		return fmt.Errorf("set quality gate: %w", err)
+	if err := jobs.SetQualityScore(novelID, avg); err != nil {
+		return fmt.Errorf("set quality score: %w", err)
 	}
 	return nil
 }
 
-// harvestUsage pushes the book's final meta/usage.json totals into usage_ledger. Called
-// once at the end of a run, not per chapter — usage.json already holds cumulative totals.
+// harvestUsage records what this run cost. Called once at the end of a run: meta/usage.json
+// holds totals for the whole book, so what earlier jobs already recorded is subtracted.
 func harvestUsage(st *store.Store, jobs JobStore, jobID, novelID string) error {
 	u, err := st.Usage.Load()
 	if err != nil {
@@ -198,12 +195,16 @@ func harvestUsage(st *store.Store, jobs JobStore, jobID, novelID string) error {
 	if u == nil {
 		return nil
 	}
+	before, err := jobs.NovelUsage(novelID)
+	if err != nil {
+		return fmt.Errorf("load recorded usage: %w", err)
+	}
 	return jobs.RecordUsage(UsageRecord{
 		JobID:           jobID,
 		NovelID:         novelID,
-		InputTokens:     int64(u.Overall.Input),
-		OutputTokens:    int64(u.Overall.Output),
-		CacheReadTokens: int64(u.Overall.CacheRead),
-		CostUSD:         u.Overall.Cost,
+		InputTokens:     int64(u.Overall.Input) - before.InputTokens,
+		OutputTokens:    int64(u.Overall.Output) - before.OutputTokens,
+		CacheReadTokens: int64(u.Overall.CacheRead) - before.CacheReadTokens,
+		CostUSD:         u.Overall.Cost - before.CostUSD,
 	})
 }
