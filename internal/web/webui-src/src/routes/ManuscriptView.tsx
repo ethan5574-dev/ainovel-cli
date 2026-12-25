@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import * as api from '../api/client'
 import type { BookSnapshot, ChapterDetail, UISnapshot, UpdateChapterResult } from '../api/types'
+import { ChapterHistoryModal } from '../components/ChapterHistoryModal'
 import { ReaderBar } from '../components/ReaderBar'
 import { useI18n } from '../i18n/useI18n'
 import { MarkdownText } from '../MarkdownText'
@@ -63,6 +64,7 @@ export function ManuscriptView({
 }) {
   const { t, lang } = useI18n()
   const [planOpen, setPlanOpen] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState(false)
   const [isEditing, setIsEditing] = useState(false)
   const [editorMode, setEditorMode] = useState<'write' | 'preview'>('write')
   const [editTitle, setEditTitle] = useState('')
@@ -108,6 +110,7 @@ export function ManuscriptView({
 
   // Effect A: only reset editing state when switching to a DIFFERENT chapter number.
   useEffect(() => {
+    setHistoryOpen(false)
     setIsEditing(false)
     setEditorMode('write')
     setSaveError(null)
@@ -221,6 +224,11 @@ export function ManuscriptView({
     }
   }
 
+  async function restoreVersion(content: string) {
+    onChapterUpdated?.(await api.updateChapter(active, content, { commit: true, sync: false }))
+    onNotice?.(t('historyRestored'))
+  }
+
   const lastChapterNum = book.chapters[book.chapters.length - 1]?.chapter || active
   const showCompleteCard = isComplete && active === lastChapterNum
   const reopenBlocked = Boolean(book.revisionError) || (book.unsyncedChapters?.length ?? 0) > 0
@@ -325,6 +333,11 @@ export function ManuscriptView({
             {!isEditing && isLoadedForActive && canEdit && (
               <button type="button" className="button ghost edit-chapter-btn" onClick={startEdit}>
                 ✎ {t('btnEditChapter')}
+              </button>
+            )}
+            {!isEditing && isLoadedForActive && isCompleted && Boolean(chapter?.versions) && (
+              <button type="button" className="button ghost edit-chapter-btn" onClick={() => setHistoryOpen(true)}>
+                {t('btnHistory')} ({chapter?.versions})
               </button>
             )}
           </div>
@@ -497,6 +510,15 @@ export function ManuscriptView({
         </button>
       </footer>
       <ReaderBar reader={reader} />
+      {historyOpen && (
+        <ChapterHistoryModal
+          chapter={active}
+          current={initialContent}
+          restoreBlocked={!canEdit}
+          onRestore={restoreVersion}
+          onClose={() => setHistoryOpen(false)}
+        />
+      )}
     </div>
   )
 }

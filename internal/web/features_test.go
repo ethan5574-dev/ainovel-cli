@@ -776,3 +776,51 @@ func TestCheckCurrentModel(t *testing.T) {
 		}
 	})
 }
+
+func TestChapterVersions(t *testing.T) {
+	newTestRuntimeDir(t)
+	dir := t.TempDir()
+	st := store.NewStore(dir)
+	for _, text := range []string{"bản cũ", "bản mới"} {
+		if err := st.Drafts.SaveFinalChapter(1, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := bootstrap.Config{OutputDir: dir, Provider: "ollama", ModelName: "test", Providers: map[string]bootstrap.ProviderConfig{"ollama": {BaseURL: "http://127.0.0.1:1"}}}
+	rt, err := host.New(cfg, assets.Load("default", assets.LoadOptions{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(rt.Close)
+	server, err := NewServer(rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(path string, code int, out any) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		server.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:5173"+path, nil))
+		if rec.Code != code {
+			t.Fatalf("GET %s = %d %s", path, rec.Code, rec.Body)
+		}
+		if out != nil {
+			if err := json.Unmarshal(rec.Body.Bytes(), out); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var detail struct{ Versions int }
+	get("/api/chapters/1", http.StatusOK, &detail)
+	var versions []store.ChapterVersion
+	get("/api/chapters/1/versions", http.StatusOK, &versions)
+	if detail.Versions != 1 || len(versions) != 1 {
+		t.Fatalf("versions = %d, list = %+v", detail.Versions, versions)
+	}
+	var version struct{ Content string }
+	get("/api/chapters/1/versions/"+versions[0].ID, http.StatusOK, &version)
+	if version.Content != "bản cũ" {
+		t.Fatalf("content = %q", version.Content)
+	}
+	get("/api/chapters/1/versions/nope", http.StatusNotFound, nil)
+	get("/api/chapters/0/versions", http.StatusBadRequest, nil)
+}

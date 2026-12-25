@@ -25,6 +25,7 @@ The local studio supports:
 - Starting, pausing, resuming, steering, reviewing, and reopening a novel.
 - A relationship map in the Characters tab: one person in the middle, everyone they know around them. New chapters record a short label for each relationship; one AI call labels the chapters written before. That call only writes `meta/relationship_map.json`, which the writing agents never read.
 - A Read button on finished chapters. VieNeu-TTS reads the chapter on this machine in one voice (Ngọc Linh); the paragraph being read is highlighted, and clicking a paragraph continues from there. The first use downloads about 1.2 GB into `~/.ainovel/speech` and needs `uv` or Python 3.10+. Audio is kept in the book's `audio/` folder, which is safe to delete.
+- Earlier versions of a chapter. Whenever a manual edit or an AI rewrite replaces a chapter, the previous text is kept in the book's `history/` folder. **Earlier versions** compares one with the current text and restores it.
 - A library of books (`/library`): open, start, search, trash and restore. Each book is a folder next to `output/novel` (`output/truyen-2`, ...). One book is open at a time; opening another pauses the AI in the first. Trashed books move to `output/.trash` and are never deleted. The TUI always opens `output/novel`.
 - Guided co-creation for a new book and stage planning for a book in progress.
 - A live manuscript browser with outline, chapter status, summaries, and chapter content.

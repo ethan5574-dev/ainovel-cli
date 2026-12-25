@@ -458,6 +458,13 @@ export interface ChapterDetail {
   outline: { chapter: number; title: string; core_event: string; hook: string; scenes: string[] } | null
   summary: { chapter: number; title: string; summary: string; characters: string[]; key_events: string[] } | null
   plan: Record<string, unknown> | null
+  versions: number // earlier texts kept in history/
+}
+
+export interface ChapterVersion {
+  id: string
+  savedAt: string
+  wordCount: number
 }
 
 export interface CoCreateMessage {

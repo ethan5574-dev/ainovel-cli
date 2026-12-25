@@ -82,7 +82,13 @@ func (s *DraftStore) LoadChapterContent(chapter int) (string, int, error) {
 
 // SaveFinalChapter 保存最终章节正文到 chapters/{ch}.md。
 func (s *DraftStore) SaveFinalChapter(chapter int, content string) error {
-	return s.io.WriteMarkdown(fmt.Sprintf("chapters/%02d.md", chapter), content)
+	rel := fmt.Sprintf("chapters/%02d.md", chapter)
+	return s.io.WithWriteLock(func() error {
+		if err := s.keepReplacedUnlocked(chapter, rel, content); err != nil {
+			return fmt.Errorf("keep replaced chapter: %w", err)
+		}
+		return s.io.WriteFileUnlocked(rel, []byte(content))
+	})
 }
 
 // LoadChapterText 读取已提交的终稿原文。

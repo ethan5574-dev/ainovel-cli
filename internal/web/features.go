@@ -457,9 +457,10 @@ func (s *Server) handleChapter(w http.ResponseWriter, r *http.Request) {
 	outline, _ := st.Outline.GetChapterOutline(chapter)
 	summary, _ := st.Summaries.LoadSummary(chapter)
 	plan, _ := st.Drafts.LoadChapterPlan(chapter)
+	versions, _ := st.Drafts.ChapterVersions(chapter)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"chapter": chapter, "status": status, "content": content,
-		"outline": outline, "summary": summary, "plan": plan,
+		"outline": outline, "summary": summary, "plan": plan, "versions": len(versions),
 	})
 }
 

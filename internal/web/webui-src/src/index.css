@@ -1896,3 +1896,31 @@ body.da-resizing-drawer * { user-select: none !important; cursor: col-resize !im
   .relmap-stage { height: 52svh; }
   .relmap-side { border-left: 0; border-top: 1px solid var(--line); }
 }
+
+/* Earlier versions of a chapter */
+.modal.history-modal { width: min(1080px, 100%); height: calc(100svh - 48px); }
+.modal.history-modal > header p { font-size: 12.5px; }
+.modal.history-modal > .modal-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 210px minmax(0, 1fr); padding: 0; overflow: hidden; }
+.history-list { display: flex; flex-direction: column; gap: 4px; padding: 14px 10px; border-right: 1px solid var(--line); overflow: auto; }
+.history-list button { flex: none; display: flex; flex-direction: column; gap: 3px; padding: 9px 11px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--ink); font-size: 12.5px; text-align: left; cursor: pointer; }
+.history-list button:hover { background: #f1efe8; }
+.history-list button[aria-pressed="true"] { border-color: var(--line); background: #fff; }
+.history-list span { color: var(--muted); font-size: 11.5px; }
+.history-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.history-bar, .history-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 12px 20px; font-size: 12px; }
+.history-bar { border-bottom: 1px solid var(--line); }
+.history-bar .mode-switch button { font-size: 12px; }
+.history-bar p { margin: 0; }
+.history-actions { border-top: 1px solid var(--line); }
+.history-actions small { flex: 1 1 220px; color: var(--muted); font-size: 12px; }
+.history-main > .form-error { margin: 12px 20px 0; font-size: 12px; }
+.history-text { flex: 1; min-height: 0; overflow: auto; padding: 18px 26px; font-family: var(--font-serif); font-size: 15.5px; line-height: 1.75; }
+.history-text p { margin: 0 0 1em; white-space: pre-wrap; }
+.history-main del { background: #f8dfdb; color: #8a342b; }
+.history-main ins { background: var(--green-soft); color: #2d5140; text-decoration: none; }
+
+@media (max-width: 760px) {
+  .modal.history-modal > .modal-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .history-list { flex-direction: row; padding: 10px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .history-text { padding: 16px; }
+}

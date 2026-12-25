@@ -4,6 +4,7 @@ import type {
   ApplySettingsResult,
   BookSnapshot,
   ChapterDetail,
+  ChapterVersion,
   CoCreateMessage,
   CoCreateReply,
   DiagnosticReport,
@@ -175,6 +176,14 @@ export function getBible(): Promise<StoryBibleSnapshot> {
 
 export function getChapter(chapter: number): Promise<ChapterDetail> {
   return request(`/api/chapters/${chapter}`)
+}
+
+export function getChapterVersions(chapter: number): Promise<ChapterVersion[]> {
+  return request(`/api/chapters/${chapter}/versions`)
+}
+
+export function getChapterVersion(chapter: number, id: string): Promise<{ content: string }> {
+  return request(`/api/chapters/${chapter}/versions/${id}`)
 }
 
 export function updateChapter(

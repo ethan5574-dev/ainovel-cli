@@ -158,6 +158,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/speech", s.handleSpeak)
 	mux.HandleFunc("GET /api/speech/{file}", s.handleSpeechFile)
 	mux.HandleFunc("GET /api/chapters/", s.handleChapter)
+	mux.HandleFunc("GET /api/chapters/{chapter}/versions", s.handleChapterVersions)
+	mux.HandleFunc("GET /api/chapters/{chapter}/versions/{id}", s.handleChapterVersion)
 	mux.HandleFunc("PUT /api/chapters/", s.handleUpdateChapter)
 	mux.HandleFunc("POST /api/chapters/", s.handleUpdateChapter)
 	mux.HandleFunc("POST /api/import", s.handleImport)
