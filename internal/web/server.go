@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 	"github.com/voocel/ainovel-cli/internal/domain"
 	"github.com/voocel/ainovel-cli/internal/host"
 	"github.com/voocel/ainovel-cli/internal/rules"
+	"github.com/voocel/ainovel-cli/internal/speech"
 )
 
 //go:embed webui/*
@@ -39,6 +41,8 @@ type Server struct {
 	mu      sync.Mutex
 	clients map[chan message]struct{}
 	recent  []message
+
+	speech *speech.Engine
 
 	libraryMu sync.Mutex // serializes opening, creating, trashing and restoring books
 }
@@ -72,6 +76,7 @@ func NewServer(runtime *host.Host) (*Server, error) {
 	s := &Server{
 		ui:      ui,
 		clients: make(map[chan message]struct{}),
+		speech:  speech.New(filepath.Join(bootstrap.DefaultConfigDir(), "speech")),
 	}
 	if runtime != nil {
 		s.AttachRuntime(runtime)
@@ -148,6 +153,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/book", s.handleBook)
 	mux.HandleFunc("GET /api/bible", s.handleBible)
 	mux.HandleFunc("POST /api/relationships/map", s.handleRelationshipMap)
+	mux.HandleFunc("GET /api/speech", s.handleSpeechStatus)
+	mux.HandleFunc("POST /api/speech/install", s.handleSpeechInstall)
+	mux.HandleFunc("POST /api/speech", s.handleSpeak)
+	mux.HandleFunc("GET /api/speech/{file}", s.handleSpeechFile)
 	mux.HandleFunc("GET /api/chapters/", s.handleChapter)
 	mux.HandleFunc("PUT /api/chapters/", s.handleUpdateChapter)
 	mux.HandleFunc("POST /api/chapters/", s.handleUpdateChapter)

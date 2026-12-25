@@ -505,3 +505,10 @@ export interface LibrarySnapshot {
   books: LibraryBook[]
   trash: LibraryBook[]
 }
+
+export interface SpeechStatus {
+  installed: boolean
+  step?: 'packages' | 'voices'
+  error?: string
+  noPython?: boolean
+}

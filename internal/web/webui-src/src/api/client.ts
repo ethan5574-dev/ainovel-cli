@@ -13,6 +13,7 @@ import type {
   ProviderPreset,
   SetupCompleteRequest,
   SetupProtocolType,
+  SpeechStatus,
   StoryBibleSnapshot,
   UISnapshot,
   UpdateChapterResult,
@@ -202,6 +203,11 @@ export function applySettings(payload: Record<string, unknown>): Promise<ApplySe
 export function simulate(): Promise<{ ok: boolean }> { return post('/api/simulation') }
 export function diagnostics(): Promise<DiagnosticReport> { return request('/api/diagnostics') }
 export function syncRevisions(): Promise<unknown> { return post('/api/revisions/sync') }
+export function getSpeechStatus(): Promise<SpeechStatus> { return request('/api/speech') }
+export function installSpeech(): Promise<SpeechStatus> { return post('/api/speech/install') }
+export function speak(text: string, signal: AbortSignal): Promise<{ url: string }> {
+  return request('/api/speech', { method: 'POST', body: JSON.stringify({ text }), signal })
+}
 export function buildRelationshipMap(): Promise<{ ok: boolean }> { return post('/api/relationships/map') }
 
 export function configureProvider(draft: ModelDraft): Promise<ModelConfiguration> {

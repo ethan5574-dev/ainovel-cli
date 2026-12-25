@@ -199,6 +199,15 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .reader-tab.active { color: var(--ink); border-bottom-color: var(--orange); }
 .reader-view article { padding: 32px 0 60px; font-family: var(--font-serif); font-size: 16.5px; line-height: 1.85; color: #2b2a26; min-height: 440px; }
 .reader-view article p { margin: 0 0 1.25em; text-align: justify; }
+.is-read-aloud { background: var(--orange-soft); box-shadow: 0 0 0 6px var(--orange-soft); border-radius: 2px; }
+.is-listening :is(p, li) { cursor: pointer; }
+.reader-bar {
+  position: sticky; bottom: 14px; z-index: 5; margin-top: 18px; padding: 10px 12px 10px 16px;
+  display: flex; align-items: center; gap: 8px; font-size: 13px;
+  background: var(--paper); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 24px rgb(36 34 28 / 14%);
+}
+.reader-bar-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.reader-bar-text small { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .reader-view footer { border-top: 1px solid var(--line); padding-top: 18px; display: flex; justify-content: space-between; align-items: center; }
 .reader-view footer button { border: 1px solid var(--line); background: var(--paper); border-radius: 6px; padding: 6px 14px; cursor: pointer; font-size: 11px; font-weight: 600; transition: .15s ease; }
 .reader-view footer button:hover:not(:disabled) { border-color: #999; }

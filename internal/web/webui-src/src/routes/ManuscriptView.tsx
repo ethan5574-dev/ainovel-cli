@@ -1,11 +1,13 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import * as api from '../api/client'
 import type { BookSnapshot, ChapterDetail, UISnapshot, UpdateChapterResult } from '../api/types'
+import { ReaderBar } from '../components/ReaderBar'
 import { useI18n } from '../i18n/useI18n'
 import { MarkdownText } from '../MarkdownText'
 import { formatApiError } from '../utils/apiErrors'
 import { formatNumber } from '../utils/format'
 import type { PrimaryAction } from '../utils/primaryAction'
+import { useChapterReader } from '../utils/useChapterReader'
 
 function stripDuplicateHeading(content: string, chapterTitle: string): string {
   const trimmed = content.replace(/^\r?\n+/, '')
@@ -89,6 +91,14 @@ export function ManuscriptView({
   const canEdit = isCompleted && !isBeingRewritten
   const hasContent = Boolean(isLoadedForActive && chapter?.content)
   const isComplete = snapshot?.Phase === 'complete' || snapshot?.RuntimeState === 'completed'
+
+  const canRead = hasContent && isCompleted && !isEditing && !(isInProgressActive && snapshot?.Phase === 'writing')
+  const articleRef = useRef<HTMLElement>(null)
+  const reader = useChapterReader(
+    articleRef,
+    `Chương ${active}. ${initialTitle}`,
+    canRead ? `${active}\n${initialTitle}\n${initialContent}` : '',
+  )
 
   const isDirty = isEditing && (editContent !== editBaseContent || editTitle !== editBaseTitle)
 
@@ -290,6 +300,13 @@ export function ManuscriptView({
                 {item.status === 'completed' ? t('statusCompleted') : item.status === 'writing' ? t('statusWriting') : t('statusPlanned')}
               </span>
             )}
+            {canRead && (
+              <button type="button" className="button ghost edit-chapter-btn" onClick={reader.toggle} disabled={reader.phase === 'installing'}>
+                {reader.phase === 'playing' || reader.phase === 'waiting'
+                  ? `❚❚ ${t('btnReadPause')}`
+                  : `▶\uFE0E ${reader.phase === 'paused' ? t('btnReadResume') : t('btnRead')}`}
+              </button>
+            )}
             {!isEditing && isLoadedForActive && (
               <button
                 type="button"
@@ -428,7 +445,7 @@ export function ManuscriptView({
           </div>
         )
       ) : hasContent && chapter?.content ? (
-        <article>
+        <article ref={articleRef} className={reader.phase === 'playing' || reader.phase === 'paused' ? 'is-listening' : undefined}>
           <MarkdownText text={stripDuplicateHeading(chapter.content, initialTitle)} />
         </article>
       ) : (
@@ -479,6 +496,7 @@ export function ManuscriptView({
           {t('btnNextChapter')}
         </button>
       </footer>
+      <ReaderBar reader={reader} />
     </div>
   )
 }
